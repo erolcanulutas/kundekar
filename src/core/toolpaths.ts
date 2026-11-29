@@ -337,21 +337,28 @@ function resFor(wMm: number, hMm: number) {
   return Math.max(RES, Math.sqrt((wMm * hMm) / 9e6)); // keep fields under ~9 M pixels
 }
 
-/** Pocket into the base: end-mill floor clearing (optional), V-bit wall contours, leftover cleanup. */
-export function pocketToolpaths(loops: Float32Array[], depth: number, v: VParams, mill: MillParams | null, zTop: number) {
+/**
+ * Pocket into the base: end-mill floor clearing (optional), V-bit wall contours, leftover cleanup.
+ * extra: surfacing still to come over this inlay (mm). The ideal depth becomes min(D, -sd/tan + extra):
+ * the walls start extra*tan outside the drawn outline, so once that much is surfaced off the edge is
+ * back on the drawing. Done on the depth, not by growing the shape, so thin ridges between two parts of
+ * the same pocket survive as ridges.
+ */
+export function pocketToolpaths(loops: Float32Array[], depth: number, v: VParams, mill: MillParams | null, zTop: number, extra = 0) {
   const tan = Math.tan(((v.angle / 2) * Math.PI) / 180);
   const R = mill ? mill.dia / 2 : 0;
   const b = bboxOf(loops);
-  const m = 2;
+  const e = Math.max(0, Math.min(extra, depth * 0.95)), grow = e * tan;
+  const m = 2 + grow;
   const res = resFor(b.x1 - b.x0 + 2 * m, b.y1 - b.y0 + 2 * m);
   const f = signedField(loops, b.x0 - m, b.y0 - m, b.x1 - b.x0 + 2 * m, b.y1 - b.y0 + 2 * m, res);
-  const wall = depth * tan;
+  const wall = (depth - e) * tan; // inside the outline, where the full depth is reached
   const vcuts: Cut[] = [];
   const vMax = mill ? wall : -f.minSd; // with an end mill, the V-bit only does the walls
-  for (let l = v.step; l <= vMax + 1e-9; l += v.step) {
+  for (let l = -grow + v.step; l <= vMax + 1e-9; l += v.step) {
     const paths = iso(f, -1, l, false, TOL);
     if (!paths.length) break;
-    vcuts.push({ z: zTop - Math.min(depth, l / tan), paths, closed: true });
+    vcuts.push({ z: zTop - Math.min(depth, l / tan + e), paths, closed: true });
   }
   const clear: Cut[] = [];
   if (mill) {
@@ -367,7 +374,7 @@ export function pocketToolpaths(loops: Float32Array[], depth: number, v: VParams
       for (let i = levels.length - 1; i >= 0; i--) clear.push({ z, paths: levels[i], closed: true }); // centre outwards
     }
   }
-  vcuts.push(...leftoverCuts(f, -1, { v: vcuts, clear, R }, tan, (d) => Math.min(depth, Math.max(0, d / tan)), zTop));
+  vcuts.push(...leftoverCuts(f, -1, { v: vcuts, clear, R }, tan, (d) => Math.min(depth, Math.max(0, d / tan + e)), zTop));
   return { v: vcuts, clear };
 }
 

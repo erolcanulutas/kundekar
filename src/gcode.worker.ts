@@ -25,6 +25,7 @@ export interface GcodeRequest {
   // pocket
   depth: number;
   zTop: number;
+  extra?: number; // surfacing still to come over this round's inlay: the pocket is cut that much wider
   // plug
   startDepth: number;
   plugDepth: number;
@@ -108,7 +109,7 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
     const millR = () => (q.mill ? q.mill.dia / 2 : 0);
     const vName = `V${q.v.angle}`, vTool = `${q.v.angle} deg V-bit`;
     if (q.op === "pocket") {
-      const t = pocketToolpaths(q.loops, q.depth, q.v, q.mill, q.zTop);
+      const t = pocketToolpaths(q.loops, q.depth, q.v, q.mill, q.zTop, q.extra ?? 0);
       if (q.mill) add(`1-pocket-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, q.zTop + 1, millR);
       add(`2-pocket-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, q.zTop + 1, vR(q.zTop));
     } else if (q.op === "plug") {

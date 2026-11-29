@@ -18,6 +18,7 @@ export interface MachineSettings {
   pocketDepth: number; // mm
   glueGap: number; // extra plug depth so the plug bottoms out on the walls, mm
   surfacePerRound: number; // material removed by each surfacing pass, mm
+  surfComp: number; // 1 = cut each round's inlay wider by the surfacing still to come, so it ends at the drawn size
   minRetained: number; // thinnest inlay edge still worth keeping, mm
   minLineMm: number; // thinnest line / narrowest region kept (never below what the bit can hold)
   minAreaMm2: number; // islands smaller than this are filled by the surrounding wood
@@ -83,6 +84,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   pocketDepth: 2,
   glueGap: 0.5,
   surfacePerRound: 0.1,
+  surfComp: 1,
   minRetained: 0.5,
   minLineMm: 2,
   minAreaMm2: 4,
@@ -176,7 +178,9 @@ export function derive(s: MachineSettings, base: Wood, tones: Wood[]): Derived {
   const rounds = Math.max(1, tones.length); // upper bound until round planning runs
   const surfTotal = rounds * s.surfacePerRound;
   const needDepth = s.minRetained + surfTotal;
-  const minFeatureFine = 2 * tan * needDepth;
+  // With surfacing made up for, an edge is cut wider by exactly what surfacing takes off, so only the
+  // depth it must keep at the end counts; without, the whole surfacing allowance does.
+  const minFeatureFine = 2 * tan * (s.surfComp ? s.minRetained : needDepth);
   const minFeature = Math.max(s.minLineMm, minFeatureFine);
   const plugDepth = s.pocketDepth + s.glueGap;
   const warnings: string[] = [];

@@ -627,6 +627,10 @@ function renderMachine(): string {
       ${numField("glueGap", "Glue gap", "Plugs are cut this much deeper so they bottom out on the walls, not the floor.", 0, 2, 0.1)}
       ${numField("surfacePerRound", "Surfacing per round", "Removed from the base each time you flatten after gluing.", 0.02, 1, 0.01)}
       ${numField("minRetained", "Thinnest edge kept", "The shallowest inlay edge worth keeping after all surfacing.", 0.1, 3, 0.1)}
+      <label class="check" style="margin:4px 0 4px"><input type="checkbox" data-act="surfComp" ${s.surfComp ? "checked" : ""} /> Make up for surfacing</label>
+      <span class="hint" style="display:block;margin-bottom:10px">V-carved walls lean in, so every 0.1 mm surfaced off moves each inlay edge in by 0.1 × tan(half the bit angle) and lines get thinner. ${s.surfComp
+        ? "On: each round is cut wider by exactly the surfacing still to come over it, so after the last surfacing every line is the width you drew. Thin lines can then go down to the bit's limit for the edge depth alone."
+        : "Off: shapes are cut as drawn and end up thinner by the surfacing; the thinnest line allowed also has to cover all of it."}</span>
     </div>
     <div class="sec"><h3>Cross-section <span>to scale, top of the base board</span></h3><div data-live="section"></div></div>
     <div class="sec"><h3>V-bit cutting <span>for the G-code files</span></h3>
@@ -870,7 +874,7 @@ function renderRounds(): string {
     return `<section class="round sel ${doneN === keys.length ? "done" : ""}">${head}
       <ol class="tasks">
         ${tick(`r${i}:pocket`, `Cut the pocket into the ${esc(P.base.name)}`,
-          `V-bit ${s.vAngle}°, <b>${fmt(D)} mm deep</b> from the current top (${fmt(top)} mm thick): Z <b>${fmt(-(i * sr + D))}</b> from the original top. ${fmt(r.pocketAreaMm2 / 100, 1)} cm², from X ${fmt(b.x0, 0)}–${fmt(b.x1, 0)} and Y ${fmt(b.y0, 0)}–${fmt(b.y1, 0)} mm (board's top-left corner).`,
+          `V-bit ${s.vAngle}°, <b>${fmt(D)} mm deep</b> from the current top (${fmt(top)} mm thick): Z <b>${fmt(-(i * sr + D))}</b> from the original top. ${fmt(r.pocketAreaMm2 / 100, 1)} cm², from X ${fmt(b.x0, 0)}–${fmt(b.x1, 0)} and Y ${fmt(b.y0, 0)}–${fmt(b.y1, 0)} mm (board's top-left corner).${s.surfComp ? ` Cut ${fmt((n - i) * sr * Math.tan((s.vAngle / 2) * Math.PI / 180), 2)} mm wider per side for the ${fmt((n - i) * sr, 2)} mm still to be surfaced off: the drawn size comes back after the last surfacing.` : ""}`,
           `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="pocket:${i}:clear">↓ 1 · Clear (${fmt(s.millDia, 1)} mm end mill)</button>` : ""}
              <button class="btn small" data-nc="pocket:${i}:v">↓ ${s.millOn ? 2 : 1} · V-carve (${s.vAngle}° V-bit)</button>
              <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:pocket`, [
@@ -1278,7 +1282,9 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
     mill: s.millOn ? { dia: s.millDia, stepover: s.millStepover / 100, stepdown: s.millStepdown, feed: s.millFeed, plunge: s.millPlunge } : null,
     surf: { dia: s.surfDia, stepover: s.surfStepover / 100, stepdown: s.surfStepdown, feed: s.surfFeed, plunge: s.millPlunge },
     rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor,
-    depth: D, zTop, startDepth: S, plugDepth: D + gap,
+    // make up for surfacing: this round's inlay gets (rounds left, its own included) x surfacing per round
+    extra: s.surfComp ? (plan.shapes.length - i) * sr : 0,
+    depth: D, zTop, startDepth: S - (s.surfComp ? (plan.shapes.length - i) * sr : 0), plugDepth: D + gap,
     zStart: zTop + Math.max(0, toneT - S), zEnd: -(i + 1) * sr,
     prefix, wood: plug ? slug(woods[plug.wood].name) : "",
     title: op === "pocket" ? `${P.name} - round ${i + 1} - pocket in the ${P.base.name}`
@@ -2419,6 +2425,7 @@ function bindPanel() {
       return;
     }
     if (t.dataset.act === "millOn") { P.settings.millOn = t.checked ? 1 : 0; touch(false); renderPanel(); return; }
+    if (t.dataset.act === "surfComp") { P.settings.surfComp = t.checked ? 1 : 0; touch(true); renderPanel(); return; }
     if (t.dataset.act === "maskOn") {
       P.maskOn = t.checked;
       sizeChanged(false);
@@ -2542,7 +2549,7 @@ function setSetting(key: NumericSetting, v: number) {
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], toneCount: [2, 14], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
+    fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);
