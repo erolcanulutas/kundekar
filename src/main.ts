@@ -16,9 +16,11 @@ import {
 } from "./project";
 import ProcessWorker from "./worker?worker";
 import GcodeWorker from "./gcode.worker?worker";
+import NestWorker from "./nest.worker?worker";
+import type { NestRequest, NestResponse } from "./nest.worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
-import { BOLTS, boltLength, camDims, cbDepth, clampReach, packKit, PART_IDS, partDefs, SIZES, type FixtureSettings, type KitItem, type PartId } from "./core/fixtures";
+import { BOLTS, boltLength, camDims, cbDepth, clampReach, packKit, PART_IDS, partDefs, SIZES, type FixtureSettings, type KitItem, type PartId, type Sheet } from "./core/fixtures";
 import { figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
@@ -887,6 +889,44 @@ function fxWarnings(): string[] {
 
 const fig = (svg: string, cap: string) => `<li><button class="figbtn" data-fig aria-label="Enlarge">${svg}</button><span>${cap}</span></li>`;
 
+// ---- nesting the set: searched in a worker, on the user's machine; the best layout so far is shown
+
+let nestWorker: Worker | null = null;
+let nestSeq = 0;
+let nest: { key: string; sheets: Sheet[]; tries: number; area: number; running: boolean } | null = null;
+
+function nestKey(f: FixtureSettings, items: KitItem[], mw: number, mh: number) {
+  return JSON.stringify([items, { ...f, feed: 0, plunge: 0, stepdown: 0 }, mw, mh]); // feeds don't change the layout
+}
+
+function startNest(budgetMs: number) {
+  const f = fxSettings(), items = kitItems(f), [mw, mh] = kitArea(), key = nestKey(f, items, mw, mh);
+  if (!items.length) return;
+  nestWorker?.terminate();
+  nestWorker = new NestWorker();
+  const id = ++nestSeq, prev = nest?.key === key ? nest : null;
+  nest = { key, sheets: prev?.sheets ?? [], tries: prev?.tries ?? 0, area: prev?.area ?? Infinity, running: true };
+  const baseTries = nest.tries;
+  nestWorker.onmessage = (e: MessageEvent<NestResponse>) => {
+    const r = e.data;
+    if (r.id !== nestSeq || !nest || nest.key !== key) return;
+    const better = r.sheets.length && (!nest.sheets.length || r.sheets.length < nest.sheets.length || (r.sheets.length === nest.sheets.length && r.area < nest.area - 1e-6));
+    if (better) { nest.sheets = r.sheets; nest.area = r.area; }
+    nest.tries = baseTries + r.tries;
+    if (r.done) { nest.running = false; nestWorker?.terminate(); nestWorker = null; }
+    if (P.step === "fixing") $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet));
+  };
+  nestWorker.postMessage({ id, items, s: f, maxW: mw, maxH: mh, budgetMs, seed: Math.floor(Math.random() * 2 ** 31) } satisfies NestRequest);
+}
+
+/** The layout the set is cut with: the best found so far, or simple shelves while the search starts. */
+function kitSheets(f: FixtureSettings): { sheets: Sheet[]; searched: boolean } {
+  const items = kitItems(f), [mw, mh] = kitArea(), key = nestKey(f, items, mw, mh);
+  if (nest?.key !== key) { nest = null; setTimeout(() => { if (!nest && P.step === "fixing") startNest(2500); }, 0); }
+  if (nest?.key === key && nest.sheets.length) return { sheets: nest.sheets, searched: true };
+  return { sheets: packKit(items, f, mw, mh), searched: false };
+}
+
 function boltCount(f: FixtureSettings) { return 3 * f.corners + 2 * f.sides + f.cams + f.levers; }
 
 function fixingLive(): { kit: string; steps: string; info: string; warns: string; sheet: string } {
@@ -900,10 +940,14 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
     sheet: (() => {
       const items = kitItems(f);
       if (!items.length) return `<p class="muted">Choose at least one part.</p>`;
-      const [mw, mh] = kitArea(), sheets = packKit(items, f, mw, mh);
+      const { sheets, searched } = kitSheets(f);
       const n = items.reduce((a, it) => a + it.count, 0);
+      const cm2 = Math.round(sheets.reduce((a, sh) => a + sh.w * sh.h, 0) / 100);
+      const status = nest?.running ? `<span class="busy">Searching on this computer: ${nest.tries} layouts tried</span>`
+        : searched ? `Best of ${nest!.tries} layouts tried · ${cm2} cm² of sheet <button class="btn small ghost" data-fxnest>Search longer</button>` : "";
       return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, f)}</button>
-        <p class="kp-files"><button class="btn primary small" data-fxset>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
+        <p class="hint nest-status">${status}</p>
+        <p class="kp-files"><button class="btn primary small" data-fxset ${nest?.running ? "disabled" : ""}>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
         <p class="hint">${sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
     })(),
     info: `<dt>Bolts to buy</dt><dd>${boltCount(f)} × ${boltLength(f)}</dd>
@@ -988,14 +1032,14 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement) {
   if (warn) { toast(warn); return; }
   const [maxW, maxH] = kitArea();
   const fileBase = id === "set" ? "set" : `${id === "cam" || id === "lever" ? id + "-clamp" : id}-x${count}`;
-  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor]);
+  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0]);
   let files = gcodeCache.get(key);
   if (!files) {
     const label = btn.textContent;
     btn.disabled = true; btn.textContent = "Generating…";
     const name = id === "set" ? "the whole set" : partDefs(f, f.tool / 2)[id].name;
     const res = await runGcode({
-      id: ++gcodeSeq, op: "fixture", fixture: { items, s: f, maxW, maxH, name: fileBase },
+      id: ++gcodeSeq, op: "fixture", fixture: { items, s: f, maxW, maxH, name: fileBase, sheets: id === "set" ? kitSheets(f).sheets : undefined },
       loops: [], stockW: 0, stockH: 0, v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill: null,
       surf: { dia: s.surfDia, stepover: 0.4, stepdown: 1, feed: s.surfFeed, plunge: s.millPlunge },
       rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
@@ -1846,6 +1890,7 @@ function bindPanel() {
     if (nc) { downloadGcode(nc, t.closest<HTMLButtonElement>("[data-nc]")!); return; }
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
+    if (t.closest("[data-fxnest]")) { startNest(10000); $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet)); return; }
     if (t.closest("[data-fxset]")) { downloadFixture("set", t.closest<HTMLButtonElement>("[data-fxset]")!); return; }
     const fxs = t.closest<HTMLElement>("[data-fxsvg]")?.dataset.fxsvg as PartId | undefined;
     if (fxs) { downloadFixtureSvg(fxs); return; }

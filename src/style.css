@@ -373,3 +373,4 @@ dialog.figdlg .dlg-body { max-height: 85vh; }
 .kitset { margin: 14px 0 0; padding: 12px; border: 1px solid var(--turq); border-radius: var(--r); background: var(--turq-soft); }
 .kitset h4 { margin: 0 0 8px; font: 600 11px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--turq); }
 .kitset .figbtn { background: var(--card); }
+.nest-status { margin: 6px 0 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

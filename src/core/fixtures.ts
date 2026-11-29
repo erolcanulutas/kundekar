@@ -263,12 +263,34 @@ export interface FixtureJob {
 }
 
 export interface KitItem { id: PartId; count: number }
-export interface Placement { id: PartId; x: number; y: number; rot: 0 | 90 } // part frame bbox corner at (x, y) on the sheet, y up
+export type Rot = 0 | 90 | 180 | 270;
+export interface Placement { id: PartId; x: number; y: number; rot: Rot } // the turned part's bbox corner at (x, y) on the sheet, y up
+
+/** Part frame -> sheet (y up) for a placed, turned part. */
+export function placer(d: PartDef, pl: Placement): (x: number, y: number) => [number, number] {
+  const w = d.x1 - d.x0, h = d.y1 - d.y0;
+  return (px, py) => {
+    const lx = px - d.x0, ly = py - d.y0;
+    switch (pl.rot) {
+      case 90: return [pl.x + h - ly, pl.y + lx];
+      case 180: return [pl.x + w - lx, pl.y + h - ly];
+      case 270: return [pl.x + ly, pl.y + w - lx];
+      default: return [pl.x + lx, pl.y + ly];
+    }
+  };
+}
+
+/** Outer outline of a part grown by pad (part frame), for nesting. */
+export function partFootprint(def: PartDef, pad: number, res = 0.5): number[] {
+  const f = fieldOf(def, def.material, res, pad + 2);
+  const loops = iso(f, -1, -pad, false, 0.1);
+  return loops.sort((a, b) => Math.abs(loopArea(b)) - Math.abs(loopArea(a)))[0] ?? [];
+}
 export interface Sheet { w: number; h: number; parts: Placement[] }
 
 /** Space between parts and around the sheet edge. */
-const kitGap = (s: FixtureSettings) => s.tool + 6;
-const kitMargin = (s: FixtureSettings) => s.tool + 5;
+export const kitGap = (s: FixtureSettings) => s.tool + 6;
+export const kitMargin = (s: FixtureSettings) => s.tool + 5;
 
 /**
  * Lay the kit out on as few sheets as fit the machine's work area (maxW x maxH):
@@ -277,10 +299,10 @@ const kitMargin = (s: FixtureSettings) => s.tool + 5;
  */
 export function packKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH: number): Sheet[] {
   const defs = partDefs(s, s.tool / 2), gap = kitGap(s), mg = kitMargin(s);
-  const inst: { id: PartId; w: number; h: number; rot: 0 | 90 }[] = [];
+  const inst: { id: PartId; w: number; h: number; rot: Rot }[] = [];
   for (const it of items) for (let k = 0; k < it.count; k++) {
     const d = defs[it.id];
-    let w = d.x1 - d.x0, h = d.y1 - d.y0, rot: 0 | 90 = 0;
+    let w = d.x1 - d.x0, h = d.y1 - d.y0, rot: Rot = 0;
     if (w > maxW - 2 * mg && h <= maxW - 2 * mg) { [w, h] = [h, w]; rot = 90; }
     inst.push({ id: it.id, w, h, rot });
   }
@@ -370,14 +392,10 @@ export function sheetToolpaths(sheet: Sheet, s: FixtureSettings): FixtureJob {
   const cbd = cbDepth(s);
   const H = sheet.h;
   const mapper = (pl: Placement) => {
-    const d = prep.get(pl.id)!.def;
+    const at = placer(prep.get(pl.id)!.def, pl);
     return (pts: number[]) => {
       const o: number[] = [];
-      for (let i = 0; i < pts.length; i += 2) {
-        const lx = pts[i] - d.x0, ly = pts[i + 1] - d.y0; // from the bbox corner
-        const [sx, sy] = pl.rot === 90 ? [pl.x + (d.y1 - d.y0) - ly, pl.y + lx] : [pl.x + lx, pl.y + ly];
-        o.push(sx, H - sy); // sheet, y down
-      }
+      for (let i = 0; i < pts.length; i += 2) { const [sx, sy] = at(pts[i], pts[i + 1]); o.push(sx, H - sy); } // sheet, y down
       return o;
     };
   };

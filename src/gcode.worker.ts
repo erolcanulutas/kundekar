@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 // Generates G-code files off the main thread.
 import { writeGcode, type Flavor } from "./core/gcode";
-import { packKit, sheetToolpaths, type FixtureSettings, type KitItem } from "./core/fixtures";
+import { packKit, sheetToolpaths, type FixtureSettings, type KitItem, type Sheet } from "./core/fixtures";
 import { plugToolpaths, pocketToolpaths, surfacingToolpaths, type MillParams, type VParams } from "./core/toolpaths";
 
 export interface GcodeFile { name: string; text: string; seconds: number }
@@ -9,7 +9,7 @@ export interface GcodeFile { name: string; text: string; seconds: number }
 export interface GcodeRequest {
   id: number;
   op: "pocket" | "plug" | "surface" | "fixture";
-  fixture?: { items: KitItem[]; s: FixtureSettings; maxW: number; maxH: number; name: string };
+  fixture?: { items: KitItem[]; s: FixtureSettings; maxW: number; maxH: number; name: string; sheets?: Sheet[] };
   loops: Float32Array[];
   stockW: number;
   stockH: number;
@@ -69,7 +69,7 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
     } else if (q.op === "fixture") {
       // one file per sheet; the parts are packed into the work area
       const fx = q.fixture!;
-      const sheets = packKit(fx.items, fx.s, fx.maxW, fx.maxH);
+      const sheets = fx.sheets?.length ? fx.sheets : packKit(fx.items, fx.s, fx.maxW, fx.maxH);
       const label = (id: string) => (id === "cam" || id === "lever" ? id + " clamp" : id === "side" ? "side stop" : "corner stop");
       sheets.forEach((sheet, k) => {
         const job = sheetToolpaths(sheet, fx.s);
