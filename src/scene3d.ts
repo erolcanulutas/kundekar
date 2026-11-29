@@ -612,8 +612,9 @@ export function createViewer(host: HTMLElement): Viewer {
         if (pl && p >= 0.9) { plugG.visible = false; pocketFill.visible = false; inlay!.visible = true; }
         surf.visible = p < 0.97;
         const rows = 6, q = seg(p, 0.05, 0.95), r = Math.min(rows - 1, Math.floor(q * rows)), f = q * rows - r;
-        const x = r % 2 ? lerp(b.w + 15, -15, f) : lerp(-15, b.w + 15, f);
-        surf.position.set(x, topNow - s.surface + (p < 0.05 ? 60 * (1 - p / 0.05) : 0), -b.h * (r + 0.5) / rows);
+        // the cutter (radius 11) runs with its edge 0.5 mm past the board's edges, as the G-code does
+        const e = 11 - 0.5, x = r % 2 ? lerp(b.w - e, e, f) : lerp(e, b.w - e, f);
+        surf.position.set(x, topNow - s.surface + (p < 0.05 ? 60 * (1 - p / 0.05) : 0), -lerp(e, b.h - e, r / (rows - 1)));
         (surf.userData.rot as THREE.Group).rotation.y = p * 300;
       },
     });

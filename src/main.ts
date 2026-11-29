@@ -991,7 +991,7 @@ function collisionWarnings(): string[] {
   const hb = holdFor(T);
   const surfZ = T - n * s.surfacePerRound; // the base's top after the last surfacing, from the spoilboard
   if (hb.h > surfZ - 0.2) {
-    w.push(`The corner stop${hb.clamps ? " and clamps" : ""} holding the ${fmt(T)} mm ${P.base.name} stand ${fmt(hb.h)} mm high, above its surface after surfacing (${fmt(surfZ, 1)} mm). So the surfacing files keep the cutter 0.5 mm inside the board's edges instead of running past them, and leave a thin lip there: sand it off at the end. With parts from sheet thinner than ${fmt(Math.floor(surfZ - 0.5), 0)} mm the cutter can run past the edges.`);
+    w.push(`The ${hb.clamps ? "clamps" : "corner stop"} holding the ${fmt(T)} mm ${P.base.name} stand ${fmt(hb.h)} mm high, above its surface after surfacing (${fmt(surfZ, 1)} mm). The surfacing cutter's edge passes 0.5 mm past the board's edges, so where a clamp touches the board it takes 0.5 mm off the clamp's nose. Parts from sheet thinner than ${fmt(Math.floor(surfZ - 0.5), 0)} mm stay out of its way.`);
   }
   return w;
 }

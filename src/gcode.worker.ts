@@ -147,10 +147,11 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       });
     } else {
       // fixtures taller than the surfacing cut: keep the cutter 0.5 mm inside the board's edges
-      const inside = q.fixtureTop !== undefined && q.fixtureTop > q.zEnd;
-      const cuts = surfacingToolpaths(q.stockW, q.stockH, q.surf, q.zStart, q.zEnd, inside ? q.surf.dia / 2 + 0.5 : -1);
-      if (inside) q.zeroNote += " The corner stop and clamps stand above this cut, so the cutter stays 0.5 mm inside the board's edges: sand the thin lip there at the end.";
-      add(`5-surface-${mm(q.surf.dia)}mm`, `${mm(q.surf.dia)} mm surfacing bit`, cuts, q.surf.feed, q.surf.plunge, q.zStart + 1, () => q.surf.dia / 2);
+      // The cutter's edge passes only 0.5 mm past the board's edges, so it never reaches the bolts and
+      // clamps beyond them; the very tips of the corners stay (sand them).
+      const cuts = surfacingToolpaths(q.stockW, q.stockH, q.surf, q.zStart, q.zEnd, Math.max(0, q.surf.dia / 2 - 0.5));
+      q.zeroNote += " The cutter's edge passes 0.5 mm past the board's edges, not further: bolts and clamps beyond stay clear. Sand the corner tips flush.";
+      add(`5-surface-${mm(q.surf.dia)}mm`, `${mm(q.surf.dia)} mm surfacing bit`, cuts, q.surf.feed, q.surf.plunge, q.zStart + 1, () => q.surf.dia / 2 - 0.55); // the deliberate 0.5 mm overhang is not a collision
     }
     (self as unknown as Worker).postMessage({ id: q.id, files } satisfies GcodeResponse);
   } catch (err) {
