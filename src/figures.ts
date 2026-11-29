@@ -1,7 +1,7 @@
 // Workshop drawings: inline SVG, drawn to scale from the project's real numbers.
 // Plan views use the fixture frame: y up, X0 Y0 = the board's corner in the corner stop.
 
-import { ARM, camDims, camHandle, clampReach, LEVER_R, leverDims, partDefs, partOutline, type FixtureSettings, type PartId } from "./core/fixtures";
+import { ARM, camDims, camHandle, clampReach, LEVER_R, leverDims, partDefs, partOutline, type FixtureSettings, type PartId, type Sheet } from "./core/fixtures";
 
 const INK = "#231c15", INK3 = "#7a6b58", TURQ = "#1c6b66", TURQ_S = "#d4e3dc", RULE = "#c9b99b", BOARD_BG = "#ddcfb5", RED = "#a8402a";
 
@@ -229,14 +229,37 @@ export function figSetup(o: SetupOpts, s: FixtureSettings): string {
   return g + "</svg>";
 }
 
+/** The kit packed on its sheets, as the G-code cuts it (X0 Y0 at each sheet's bottom-left corner). */
+export function figSheets(sheets: Sheet[], s: FixtureSettings): string {
+  const out = outlines(s), d = partDefs(s, s.tool / 2), gap = 30;
+  let x = 0, top = 0;
+  const shapes: string[] = [];
+  sheets.forEach((sh, k) => {
+    shapes.push(`<rect x="${n1(x)}" y="${n1(-sh.h)}" width="${n1(sh.w)}" height="${n1(sh.h)}" fill="${BOARD_BG}" stroke="${INK3}" stroke-width="0.8"/>`);
+    for (const pl of sh.parts) {
+      const df = d[pl.id], w = df.x1 - df.x0, h = df.y1 - df.y0;
+      const tx = (px: number, py: number): [number, number] => {
+        const lx = px - df.x0, ly = py - df.y0;
+        return pl.rot === 90 ? T(x + pl.x + h - ly, pl.y + lx) : T(x + pl.x + lx, pl.y + ly);
+      };
+      void w;
+      shapes.push(`<path d="${pathOf(out[pl.id], tx)}" fill="${TURQ_S}" fill-rule="evenodd" stroke="${TURQ}" stroke-width="0.8"/>`);
+    }
+    shapes.push(`<circle cx="${n1(x)}" cy="0" r="5" fill="none" stroke="${RED}" stroke-width="1.2"/>`);
+    shapes.push(text(x, -14, `${sheets.length > 1 ? `Sheet ${k + 1}: ` : ""}${Math.ceil(sh.w)} × ${Math.ceil(sh.h)} mm`, Math.max(9, sh.w / 22), `fill="${INK}" class="figlabel"`));
+    x += sh.w + gap; top = Math.max(top, sh.h);
+  });
+  const f = { x0: -6, y0: -26, x1: x - gap + 6, y1: top + 6 };
+  return svgOpen(f, "fig", "The kit on its sheet") + shapes.join("") + "</svg>";
+}
+
 /** Every part in the kit as it comes off the sheet, with names and counts. */
 export function figKit(s: FixtureSettings): string {
   const out = outlines(s), d = partDefs(s, s.tool / 2), gap = 24;
   const items: [PartId, number, number, string][] = []; // id, where the part frame goes, label
   let x = 0, top = 0;
   const A = d.corner.x1 + ARM;
-  items.push(["corner", ARM, ARM, "Corner stop"]);
-  x = A + gap; top = A;
+  if (s.corners > 0) { items.push(["corner", ARM, ARM, `Corner stop${s.corners > 1 ? ` × ${s.corners}` : ""}`]); x = A + gap; top = A; }
   if (s.cams > 0) {
     items.push(["cam", x - d.cam.x0, -d.cam.y0, `Cam clamp × ${s.cams}`]);
     x += d.cam.x1 - d.cam.x0 + gap; top = Math.max(top, d.cam.y1 - d.cam.y0);

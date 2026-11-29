@@ -20,6 +20,7 @@ export interface FixtureSettings {
   feed: number;
   plunge: number;
   stepdown: number;
+  corners: number; // corner stops in the kit
   cornerLen: number; // corner stop: arm length from the inner corner
   sides: number; // side stops in the kit
   sideLen: number;
@@ -261,12 +262,58 @@ export interface FixtureJob {
   tabs: number;
 }
 
-/** Toolpaths for `count` copies of a part laid out in a row on one sheet. */
-export function fixtureToolpaths(id: PartId, count: number, s: FixtureSettings): FixtureJob {
+export interface KitItem { id: PartId; count: number }
+export interface Placement { id: PartId; x: number; y: number; rot: 0 | 90 } // part frame bbox corner at (x, y) on the sheet, y up
+export interface Sheet { w: number; h: number; parts: Placement[] }
+
+/** Space between parts and around the sheet edge. */
+const kitGap = (s: FixtureSettings) => s.tool + 6;
+const kitMargin = (s: FixtureSettings) => s.tool + 5;
+
+/**
+ * Lay the kit out on as few sheets as fit the machine's work area (maxW x maxH):
+ * tallest parts first, in shelves from the bottom left. A part that is too wide
+ * for the area is turned a quarter.
+ */
+export function packKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH: number): Sheet[] {
+  const defs = partDefs(s, s.tool / 2), gap = kitGap(s), mg = kitMargin(s);
+  const inst: { id: PartId; w: number; h: number; rot: 0 | 90 }[] = [];
+  for (const it of items) for (let k = 0; k < it.count; k++) {
+    const d = defs[it.id];
+    let w = d.x1 - d.x0, h = d.y1 - d.y0, rot: 0 | 90 = 0;
+    if (w > maxW - 2 * mg && h <= maxW - 2 * mg) { [w, h] = [h, w]; rot = 90; }
+    inst.push({ id: it.id, w, h, rot });
+  }
+  inst.sort((a, b) => b.h - a.h || b.w - a.w);
+  const sheets: Sheet[] = [];
+  let cur: Sheet | null = null, x = 0, y = 0, shelfH = 0;
+  const open = () => { cur = { w: 0, h: 0, parts: [] }; sheets.push(cur); x = mg; y = mg; shelfH = 0; };
+  for (const p of inst) {
+    if (!cur) open();
+    if (x + p.w + mg > maxW && x > mg) { x = mg; y += shelfH + gap; shelfH = 0; } // next shelf
+    if (y + p.h + mg > maxH && y > mg) { open(); } // next sheet
+    const sh = cur!;
+    sh.parts.push({ id: p.id, x, y, rot: p.rot });
+    sh.w = Math.max(sh.w, x + p.w + mg); sh.h = Math.max(sh.h, y + p.h + mg);
+    x += p.w + gap; shelfH = Math.max(shelfH, p.h);
+  }
+  return sheets;
+}
+
+interface Prepared {
+  def: PartDef;
+  holes: number[][]; holeStart: number[]; // tool loops inside holes, and the Z each starts at
+  outer: number[]; outerFloor: number[]; // resampled outer loop and the lowest Z per point (tabs)
+  cbLevels: number[][][];
+  tabs: number;
+}
+
+/** Tool paths of one part in its own frame, shared by every copy. */
+function preparePart(id: PartId, s: FixtureSettings): Prepared {
   const R = s.tool / 2;
   const def = partDefs(s, R)[id];
   const res = 0.1, m = R + 2;
-  const T = s.thick, zEnd = -(T + 0.2); // 0.2 mm into the spoilboard so parts come free
+  const T = s.thick;
   const tabH = Math.max(1.5, Math.min(3, T * 0.25)), tabTop = -T + tabH, tabLen = 6 + s.tool;
   const cbd = cbDepth(s);
 
@@ -286,6 +333,11 @@ export function fixtureToolpaths(id: PartId, count: number, s: FixtureSettings):
     }
     cbLevels.reverse();
   }
+  const holeStart = holes.map((l) => {
+    let x = 0, y = 0;
+    for (let i = 0; i < l.length; i += 2) { x += l[i]; y += l[i + 1]; }
+    return cbd > 0 && def.counterbore(x / (l.length / 2), y / (l.length / 2)) ? -cbd : 0;
+  });
 
   // tab positions on the outer loop, kept off reference faces
   const op = resample(outer, 1), on = op.length / 2;
@@ -306,52 +358,56 @@ export function fixtureToolpaths(id: PartId, count: number, s: FixtureSettings):
     }
     if (best >= 0) centres.push(arc[best]);
   }
-  const inTab = (i: number) => centres.some((c) => {
-    const d = Math.min(Math.abs(arc[i] - c), per - Math.abs(arc[i] - c));
-    return d <= tabLen / 2;
-  });
+  const outerFloor = arc.map((a) => (centres.some((c) => Math.min(Math.abs(a - c), per - Math.abs(a - c)) <= tabLen / 2) ? tabTop : -Infinity));
+  return { def, holes, holeStart, outer: op, outerFloor, cbLevels, tabs: centres.length };
+}
 
-  // layout: copies side by side along X (long side horizontal)
-  const pw = def.x1 - def.x0, ph = def.y1 - def.y0;
-  const gap = s.tool + 6, margin = s.tool + 5;
-  const cols = count > 3 ? Math.ceil(count / 2) : count, rows = Math.ceil(count / cols);
-  const sheetW = 2 * margin + cols * pw + (cols - 1) * gap, sheetH = 2 * margin + rows * ph + (rows - 1) * gap;
-  const place = (c: number) => (x: number, y: number): [number, number] =>
-    [margin + (c % cols) * (pw + gap) + (x - def.x0), sheetH - (margin + Math.floor(c / cols) * (ph + gap) + (y - def.y0))];
-  const map = (pts: number[], c: number) => {
-    const f = place(c), o: number[] = [];
-    for (let i = 0; i < pts.length; i += 2) o.push(...f(pts[i], pts[i + 1]));
-    return o;
+/** Toolpaths for one sheet of the kit: counterbores, then holes, then every outline (parts stay put until last). */
+export function sheetToolpaths(sheet: Sheet, s: FixtureSettings): FixtureJob {
+  const prep = new Map<PartId, Prepared>();
+  for (const p of sheet.parts) if (!prep.has(p.id)) prep.set(p.id, preparePart(p.id, s));
+  const zEnd = -(s.thick + 0.2); // 0.2 mm into the spoilboard so parts come free
+  const cbd = cbDepth(s);
+  const H = sheet.h;
+  const mapper = (pl: Placement) => {
+    const d = prep.get(pl.id)!.def;
+    return (pts: number[]) => {
+      const o: number[] = [];
+      for (let i = 0; i < pts.length; i += 2) {
+        const lx = pts[i] - d.x0, ly = pts[i + 1] - d.y0; // from the bbox corner
+        const [sx, sy] = pl.rot === 90 ? [pl.x + (d.y1 - d.y0) - ly, pl.y + lx] : [pl.x + lx, pl.y + ly];
+        o.push(sx, H - sy); // sheet, y down
+      }
+      return o;
+    };
   };
-
   const cuts: Cut[] = [];
-  if (cbLevels.length) {
+  if (cbd > 0) {
     const passes = Math.max(1, Math.ceil(cbd / s.stepdown - 1e-9));
     for (let k = 1; k <= passes; k++) {
       const z = -(cbd * k) / passes;
-      for (const level of cbLevels) {
-        const paths: number[][] = [];
-        for (let c = 0; c < count; c++) for (const l of level) paths.push(map(l, c));
-        cuts.push({ z, paths, closed: true });
+      for (const pl of sheet.parts) {
+        const pr = prep.get(pl.id)!, map = mapper(pl);
+        for (const level of pr.cbLevels) cuts.push({ z, paths: level.map(map), closed: true });
       }
     }
   }
-  const insideCb = (l: number[]) => {
-    let x = 0, y = 0;
-    for (let i = 0; i < l.length; i += 2) { x += l[i]; y += l[i + 1]; }
-    return cbd > 0 && def.counterbore(x / (l.length / 2), y / (l.length / 2));
-  };
   const holePaths: number[][] = [], holeZs: number[][] = [];
-  for (let c = 0; c < count; c++) for (const l of holes) {
-    const sp = spiralDown(l, insideCb(l) ? -cbd : 0, zEnd, s.stepdown);
-    holePaths.push(map(sp.pts, c)); holeZs.push(sp.zs);
+  const outerPaths: number[][] = [], outerZs: number[][] = [];
+  let tabs = 0;
+  for (const pl of sheet.parts) {
+    const pr = prep.get(pl.id)!, map = mapper(pl);
+    pr.holes.forEach((l, i) => { const sp = spiralDown(l, pr.holeStart[i], zEnd, s.stepdown); holePaths.push(map(sp.pts)); holeZs.push(sp.zs); });
+    const sp = spiralDown(pr.outer, 0, zEnd, s.stepdown, (i) => pr.outerFloor[i]);
+    outerPaths.push(map(sp.pts)); outerZs.push(sp.zs);
+    tabs = Math.max(tabs, pr.tabs);
   }
   if (holePaths.length) cuts.push({ z: zEnd, paths: holePaths, closed: false, zs: holeZs });
-  const outerPaths: number[][] = [], outerZs: number[][] = [];
-  for (let c = 0; c < count; c++) {
-    const sp = spiralDown(op, 0, zEnd, s.stepdown, (i) => (inTab(i) ? tabTop : -Infinity));
-    outerPaths.push(map(sp.pts, c)); outerZs.push(sp.zs);
-  }
   cuts.push({ z: zEnd, paths: outerPaths, closed: false, zs: outerZs });
-  return { cuts, sheetW, sheetH, tabs: centres.length };
+  return { cuts, sheetW: sheet.w, sheetH: sheet.h, tabs };
+}
+
+/** Toolpaths for `count` copies of one part (first sheet only when they need more). */
+export function fixtureToolpaths(id: PartId, count: number, s: FixtureSettings, maxW = 1e4, maxH = 1e4): FixtureJob {
+  return sheetToolpaths(packKit([{ id, count }], s, maxW, maxH)[0], s);
 }

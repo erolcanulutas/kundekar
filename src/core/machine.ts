@@ -40,6 +40,8 @@ export interface MachineSettings {
   surfStepdown: number;
   surfStepover: number; // % of diameter
   safeZ: number;
+  machineX: number; // the machine's work area, mm
+  machineY: number;
   flavor: "mach3" | "generic";
   // Workholding kit (corner stop, side stops, offset clamps) cut from sheet stock
   fxThick: number;
@@ -49,6 +51,7 @@ export interface MachineSettings {
   fxFeed: number;
   fxPlunge: number;
   fxStepdown: number;
+  fxCorners: number; // how many corner stops
   fxCornerLen: number; // corner stop arm length
   fxSide: number; // how many side stops
   fxSideLen: number;
@@ -95,6 +98,8 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   surfStepdown: 0.5,
   surfStepover: 40,
   safeZ: 5,
+  machineX: 600,
+  machineY: 400,
   flavor: "mach3",
   fxThick: 12,
   fxPitch: 50,
@@ -103,6 +108,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   fxFeed: 1000,
   fxPlunge: 300,
   fxStepdown: 2,
+  fxCorners: 1,
   fxCornerLen: 100,
   fxSide: 2,
   fxSideLen: 140,
@@ -172,6 +178,10 @@ export function derive(s: MachineSettings, base: Wood, tones: Wood[]): Derived {
     if (t.thickness < plugDepth + 0.5) {
       warnings.push(`${t.name} is ${fmt(t.thickness)} mm thick; plugs need at least ${fmt(plugDepth + 0.5)} mm (plug depth + 0.5 mm backing).`);
     }
+  }
+  if (s.widthMm > s.machineX || s.heightMm > s.machineY) {
+    const turned = s.widthMm <= s.machineY && s.heightMm <= s.machineX;
+    warnings.push(`The board (${fmt(s.widthMm, 0)} × ${fmt(s.heightMm, 0)} mm) is bigger than the machine's work area (${fmt(s.machineX, 0)} × ${fmt(s.machineY, 0)} mm)${turned ? ". Turn the board a quarter: swap width and height in step 1." : "."}`);
   }
   const left = base.thickness - surfTotal - s.pocketDepth;
   if (left < 4) {

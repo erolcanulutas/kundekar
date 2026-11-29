@@ -18,8 +18,8 @@ import ProcessWorker from "./worker?worker";
 import GcodeWorker from "./gcode.worker?worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
-import { BOLTS, boltLength, camDims, cbDepth, clampReach, partDefs, SIZES, type FixtureSettings, type PartId } from "./core/fixtures";
-import { figKit, figSection, figSetup, figThumb, figZero, outlines, setupLayout } from "./figures";
+import { BOLTS, boltLength, camDims, cbDepth, clampReach, packKit, PART_IDS, partDefs, SIZES, type FixtureSettings, type KitItem, type PartId } from "./core/fixtures";
+import { figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
 
@@ -619,6 +619,8 @@ function renderMachine(): string {
       ${numField("surfStepover", "Stepover", "", 10, 90, 5, "%")}
     </div>
     <div class="sec"><h3>Machine</h3>
+      ${numField("machineX", "Work area X", "How far your machine travels left to right.", 50, 5000, 1)}
+      ${numField("machineY", "Work area Y", "Front to back. Boards and the kit's sheets are checked against this.", 50, 5000, 1)}
       ${numField("safeZ", "Safe height", "Rapid moves above the work and clamps.", 1, 100, 1)}
       <div class="field"><label>G-code files</label><span class="seg" role="group" aria-label="G-code flavour">
         <button data-flavor="mach3" aria-pressed="${s.flavor === "mach3"}">Mach3 (.tap)</button><button data-flavor="generic" aria-pressed="${s.flavor === "generic"}">Generic (.nc)</button></span>
@@ -852,14 +854,17 @@ function renderRounds(): string {
 function fxSettings(): FixtureSettings {
   const s = P.settings;
   return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown,
-    cornerLen: s.fxCornerLen, sides: s.fxSide, sideLen: s.fxSideLen, cams: s.fxCams, camDia: s.fxCamDia, camHandle: s.fxCamHandle, levers: s.fxLevers, leverLen: s.fxLeverLen };
+    corners: s.fxCorners, cornerLen: s.fxCornerLen, sides: s.fxSide, sideLen: s.fxSideLen, cams: s.fxCams, camDia: s.fxCamDia, camHandle: s.fxCamHandle, levers: s.fxLevers, leverLen: s.fxLeverLen };
 }
 
 /** Kit size fields in the project settings, by fixture setting name. */
 const FX_KEYS: Partial<Record<keyof FixtureSettings, NumericSetting>> = {
   cornerLen: "fxCornerLen", sideLen: "fxSideLen", camDia: "fxCamDia", camHandle: "fxCamHandle", leverLen: "fxLeverLen",
 };
-const kitCount = (id: PartId, f: FixtureSettings) => (id === "corner" ? 1 : id === "side" ? f.sides : id === "cam" ? f.cams : f.levers);
+const kitCount = (id: PartId, f: FixtureSettings) => (id === "corner" ? f.corners : id === "side" ? f.sides : id === "cam" ? f.cams : f.levers);
+const kitItems = (f: FixtureSettings): KitItem[] => PART_IDS.map((id) => ({ id, count: kitCount(id, f) })).filter((it) => it.count > 0);
+/** The kit is laid out within the work area, less a little room for clamping the sheet. */
+const kitArea = () => [Math.max(100, P.settings.machineX - 20), Math.max(100, P.settings.machineY - 20)] as const;
 
 function fxWarnings(): string[] {
   const f = fxSettings(), b = BOLTS[f.bolt], w: string[] = [];
@@ -882,9 +887,9 @@ function fxWarnings(): string[] {
 
 const fig = (svg: string, cap: string) => `<li><button class="figbtn" data-fig aria-label="Enlarge">${svg}</button><span>${cap}</span></li>`;
 
-function boltCount(f: FixtureSettings) { return 3 + 2 * f.sides + f.cams + f.levers; }
+function boltCount(f: FixtureSettings) { return 3 * f.corners + 2 * f.sides + f.cams + f.levers; }
 
-function fixingLive(): { kit: string; steps: string; info: string; warns: string } {
+function fixingLive(): { kit: string; steps: string; info: string; warns: string; sheet: string } {
   const f = fxSettings();
   const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
   const base = { W, H, boardColor: P.base.color, boardLabel: P.base.name };
@@ -892,6 +897,15 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
   const warns = fxWarnings();
   return {
     kit: `<button class="figbtn wide" data-fig aria-label="Enlarge">${figKit(f)}</button>`,
+    sheet: (() => {
+      const items = kitItems(f);
+      if (!items.length) return `<p class="muted">Choose at least one part.</p>`;
+      const [mw, mh] = kitArea(), sheets = packKit(items, f, mw, mh);
+      const n = items.reduce((a, it) => a + it.count, 0);
+      return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, f)}</button>
+        <p class="kp-files"><button class="btn primary small" data-fxset>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
+        <p class="hint">${sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
+    })(),
     info: `<dt>Bolts to buy</dt><dd>${boltCount(f)} × ${boltLength(f)}</dd>
       <dt>Bolt holes</dt><dd>⌀ ${fmt(BOLTS[f.bolt].clear)} mm${cb ? `, heads sunk ${fmt(cb)} mm` : ""}</dd>
       ${f.cams ? `<dt>Cam reach</dt><dd>${clampReach("cam", f).map((v) => fmt(v, 0)).join("–")} mm from a hole</dd>` : ""}
@@ -932,7 +946,7 @@ function renderFixing(): string {
       ${numField("fxThick", "Sheet thickness", "Plywood or MDF. Not thicker than your thinnest board, or raise Safe height.", 3, 40, 0.5)}
       ${numField("fxPitch", "Spoilboard hole grid", "Distance between the threaded holes or inserts.", 20, 200, 1)}
       <div class="field"><label>Bolts</label><span class="seg" role="group" aria-label="Bolt size">${bolts}</span><span class="hint">The thread in your spoilboard.</span></div>
-      ${part("corner", "Corner stop", "The board's corner sits in it. One per machine.", "", numField("fxCornerLen", "Arm length", "From the inner corner.", 40, 400, 5))}
+      ${part("corner", "Corner stop", "The board's corner sits in it. One per machine.", numField("fxCorners", "How many", "", 0, 4, 1, "pcs"), numField("fxCornerLen", "Arm length", "From the inner corner.", 40, 400, 5))}
       ${part("side", "Side stops", "Extend the corner's faces along long boards.", numField("fxSide", "How many", "", 0, 6, 1, "pcs"), numField("fxSideLen", "Length", "", 50, 600, 5))}
       ${part("cam", "Cam clamps", "Round lobe, curved handle: turn it until the lobe presses the board, then tighten.", numField("fxCams", "How many", "", 0, 8, 1, "pcs"),
         numField("fxCamDia", "Lobe diameter", "Bigger lobes reach further from a hole.", 40, 160, 1) + numField("fxCamHandle", "Handle length", "Beyond the lobe.", 30, 200, 5))}
@@ -944,6 +958,7 @@ function renderFixing(): string {
         ${numField("fxStepdown", "Depth per lap", "Holes and outlines are cut as a continuous ramp, this much deeper each lap.", 0.2, 10, 0.1)}
       </details>
       <dl class="readout" data-live="fxinfo"></dl>
+      <div class="kitset"><h4>Cut the set</h4><div data-live="fxsheet"></div></div>
       <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
       <div data-live="fxwarns"></div>
     </div>
@@ -964,19 +979,23 @@ function downloadFixtureSvg(id: PartId) {
 `], { type: "image/svg+xml" }), `kundekar-kit-${id === "cam" || id === "lever" ? id + "-clamp" : id}.svg`);
 }
 
-async function downloadFixture(id: PartId, btn: HTMLButtonElement) {
+async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement) {
   const f = fxSettings(), s = P.settings;
-  const count = kitCount(id, f);
+  const items = id === "set" ? kitItems(f) : [{ id, count: kitCount(id, f) }];
+  const count = items.reduce((a, it) => a + it.count, 0);
+  if (!count) return;
   const warn = fxWarnings().find((w) => w.includes("cutter"));
   if (warn) { toast(warn); return; }
-  const key = JSON.stringify(["fx", id, count, f, s.rpm, s.safeZ, s.flavor]);
+  const [maxW, maxH] = kitArea();
+  const fileBase = id === "set" ? "set" : `${id === "cam" || id === "lever" ? id + "-clamp" : id}-x${count}`;
+  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor]);
   let files = gcodeCache.get(key);
   if (!files) {
     const label = btn.textContent;
     btn.disabled = true; btn.textContent = "Generating…";
-    const name = partDefs(f, f.tool / 2)[id].name;
+    const name = id === "set" ? "the whole set" : partDefs(f, f.tool / 2)[id].name;
     const res = await runGcode({
-      id: ++gcodeSeq, op: "fixture", fixture: { part: id, count, s: f },
+      id: ++gcodeSeq, op: "fixture", fixture: { items, s: f, maxW, maxH, name: fileBase },
       loops: [], stockW: 0, stockH: 0, v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill: null,
       surf: { dia: s.surfDia, stepover: 0.4, stepdown: 1, feed: s.surfFeed, plunge: s.millPlunge },
       rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
@@ -987,8 +1006,9 @@ async function downloadFixture(id: PartId, btn: HTMLButtonElement) {
     files = res.files;
     gcodeCache.set(key, files);
   }
-  download(new Blob([files[0].text], { type: "text/plain" }), files[0].name);
-  toast(`${files[0].name}: about ${Math.max(1, Math.round(files[0].seconds / 60))} min. Simulate it before running.`);
+  for (const file of files) download(new Blob([file.text], { type: "text/plain" }), file.name);
+  const mins = Math.max(1, Math.round(files.reduce((a, x) => a + x.seconds, 0) / 60));
+  toast(`${files.length > 1 ? `${files.length} files` : files[0].name}: about ${mins} min. Simulate before running.`);
 }
 
 function openFigure(btn: HTMLElement) {
@@ -1121,7 +1141,7 @@ function refreshLive() {
   set("section", sectionSvg(d));
   if (P.step === "fixing") {
     const fl = fixingLive();
-    set("fxkit", fl.kit); set("fxinfo", fl.info); set("fxsteps", fl.steps); set("fxwarns", fl.warns);
+    set("fxkit", fl.kit); set("fxsheet", fl.sheet); set("fxinfo", fl.info); set("fxsteps", fl.steps); set("fxwarns", fl.warns);
   }
 
   if (work) {
@@ -1826,6 +1846,7 @@ function bindPanel() {
     if (nc) { downloadGcode(nc, t.closest<HTMLButtonElement>("[data-nc]")!); return; }
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
+    if (t.closest("[data-fxset]")) { downloadFixture("set", t.closest<HTMLButtonElement>("[data-fxset]")!); return; }
     const fxs = t.closest<HTMLElement>("[data-fxsvg]")?.dataset.fxsvg as PartId | undefined;
     if (fxs) { downloadFixtureSvg(fxs); return; }
     const fxb = t.closest<HTMLElement>("[data-fxbolt]")?.dataset.fxbolt;
@@ -2092,12 +2113,12 @@ function setSetting(key: NumericSetting, v: number) {
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], fxCornerLen: [40, 400], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
+    fxSide: [0, 6], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);
   if (key === "widthMm" || key === "heightMm" || key === "marginMm") { sizeChanged(false); return; }
-  else touch(!key.startsWith("fx") && key !== "cureHours" && key !== "safeZ");
+  else touch(!key.startsWith("fx") && !key.startsWith("machine") && key !== "cureHours" && key !== "safeZ");
   refreshLive();
 }
 
