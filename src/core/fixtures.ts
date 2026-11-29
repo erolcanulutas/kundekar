@@ -29,8 +29,7 @@ export const BOLTS: Record<number, { clear: number; head: number; headH: number 
   8: { clear: 8.5, head: 13, headH: 8 },
 };
 
-export const ARM = 40; // width of the stops and clamps
-export const CLAMP_R = ARM / 2;
+export const ARM = 40; // width of the stops
 const STD_LENGTHS = [10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80];
 
 export interface PartDef {
@@ -40,8 +39,7 @@ export interface PartDef {
   material: (x: number, y: number) => boolean; // solid after through holes
   counterbore: (x: number, y: number) => boolean; // pocket from the top, cbDepth deep
   noTab: (x: number, y: number) => boolean; // reference faces: keep tabs away
-  bolts: [number, number][]; // bolt centres (slot: its two ends)
-  slot?: [number, number, number, number]; // clamp slot centre line
+  bolts: [number, number][]; // bolt centres
 }
 
 const disc = (cx: number, cy: number, r: number) => (x: number, y: number) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
@@ -72,12 +70,19 @@ export function boltLength(s: FixtureSettings): string {
   return `M${s.bolt} × ${L} socket head`;
 }
 
-/** Clamp lever length between the slot's back end and the nose centre. */
-export const clampLen = (pitch: number) => pitch + 35;
-/** Reach from a bolt to the nose tip: from the far end of the slot to the near end. */
+/**
+ * Offset clamp: an eccentric disc of radius R whose bolt hole sits e off centre,
+ * with a short handle at right angles to the hole. Turning it moves the round edge between
+ * R - e and R + e from the bolt, more than one grid pitch, so some hole always reaches.
+ */
+export function camDims(pitch: number) {
+  const e = pitch / 2 + 1;
+  const R = Math.max(30, e + 14);
+  return { R, e, handle: 35, handleR: 11 };
+}
 export function clampReach(pitch: number): [number, number] {
-  const L = clampLen(pitch) + CLAMP_R;
-  return [L - pitch, L];
+  const { R, e } = camDims(pitch);
+  return [R - e, R + e];
 }
 
 export function partDefs(s: FixtureSettings, R: number): Record<PartId, PartDef> {
@@ -112,19 +117,16 @@ export function partDefs(s: FixtureSettings, R: number): Record<PartId, PartDef>
     bolts: sHoles,
   };
 
-  // Offset clamp: a lever with a slot one grid pitch long and a round nose.
-  // Slide it until the nose touches the board, swing it toward square to wedge, tighten.
-  const L = clampLen(p);
-  const body = capsule(0, 0, L, 0, CLAMP_R);
-  const slot = capsule(0, 0, p, 0, hc), slotCb = capsule(0, 0, p, 0, hh);
+  // Offset clamp: eccentric disc centred at (0,0), bolt hole at (e,0), handle along +y.
+  const cam = camDims(p);
+  const body = any([disc(0, 0, cam.R), capsule(0, cam.R - 6, 0, cam.R + cam.handle, cam.handleR)]);
   const clamp: PartDef = {
     id: "clamp", name: "Offset clamp",
-    x0: -CLAMP_R, y0: -CLAMP_R, x1: L + CLAMP_R, y1: CLAMP_R,
-    material: (x, y) => body(x, y) && !slot(x, y),
-    counterbore: (x, y) => cb && slotCb(x, y),
-    noTab: (x) => x > L - 4 || x < 0, // nose and back end stay smooth
-    bolts: [[0, 0], [p, 0]],
-    slot: [0, 0, p, 0],
+    x0: -cam.R, y0: -cam.R, x1: cam.R, y1: cam.R + cam.handle + cam.handleR,
+    material: (x, y) => body(x, y) && (x - cam.e) ** 2 + y * y > hc * hc,
+    counterbore: (x, y) => cb && (x - cam.e) ** 2 + y * y <= hh * hh,
+    noTab: (_x, y) => y < cam.R + 2, // the round edge presses the board: tabs on the handle only
+    bolts: [[cam.e, 0]],
   };
   return { corner, side, clamp };
 }
@@ -250,8 +252,10 @@ export function fixtureToolpaths(id: PartId, count: number, s: FixtureSettings):
   // layout: copies side by side along X (long side horizontal)
   const pw = def.x1 - def.x0, ph = def.y1 - def.y0;
   const gap = s.tool + 6, margin = s.tool + 5;
-  const sheetW = 2 * margin + count * pw + (count - 1) * gap, sheetH = 2 * margin + ph;
-  const place = (c: number) => (x: number, y: number): [number, number] => [margin + c * (pw + gap) + (x - def.x0), sheetH - (margin + (y - def.y0))];
+  const cols = count > 3 ? Math.ceil(count / 2) : count, rows = Math.ceil(count / cols);
+  const sheetW = 2 * margin + cols * pw + (cols - 1) * gap, sheetH = 2 * margin + rows * ph + (rows - 1) * gap;
+  const place = (c: number) => (x: number, y: number): [number, number] =>
+    [margin + (c % cols) * (pw + gap) + (x - def.x0), sheetH - (margin + Math.floor(c / cols) * (ph + gap) + (y - def.y0))];
   const map = (pts: number[], c: number) => {
     const f = place(c), o: number[] = [];
     for (let i = 0; i < pts.length; i += 2) o.push(...f(pts[i], pts[i + 1]));

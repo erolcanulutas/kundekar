@@ -18,7 +18,7 @@ import ProcessWorker from "./worker?worker";
 import GcodeWorker from "./gcode.worker?worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
-import { BOLTS, boltLength, cbDepth, partDefs, type FixtureSettings, type PartId } from "./core/fixtures";
+import { BOLTS, boltLength, cbDepth, clampReach, partDefs, type FixtureSettings, type PartId } from "./core/fixtures";
 import { figKit, figSection, figSetup, figThumb, figZero, outlines } from "./figures";
 
 // ---------------------------------------------------------------- state
@@ -880,11 +880,11 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
     kit: `<button class="figbtn wide" data-fig aria-label="Enlarge">${figKit(f)}</button>`,
     info: `<dt>Bolts to buy</dt><dd>${boltCount(f)} × ${boltLength(f)}</dd>
       <dt>Bolt holes</dt><dd>⌀ ${fmt(BOLTS[f.bolt].clear)} mm${cb ? `, heads sunk ${fmt(cb)} mm` : ""}</dd>
-      <dt>Clamp reach</dt><dd>${fmt(f.pitch + 20, 0)}–${fmt(f.pitch * 2 + 20, 0)} mm from a hole</dd>`,
+      <dt>Clamp reach</dt><dd>${clampReach(f.pitch).map((v) => fmt(v, 0)).join("–")} mm from a hole</dd>`,
     steps: [
       fig(figSetup({ ...base, stage: 1 }, f), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
       fig(figSetup({ ...base, stage: 2 }, f), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
-      fig(figSetup({ ...base, stage: 3 }, f), "Bolt the side stops in line with the corner stop. Put each offset clamp in the hole drawn, slide it until the nose touches the board, swing it toward square so it presses, then tighten."),
+      fig(figSetup({ ...base, stage: 3 }, f), "Bolt the side stops in line with the corner stop. Put each offset clamp on the hole drawn, turn it by the handle until its round edge presses the board, then tighten the bolt."),
       fig(figZero("end", "Z = 0", "X0 Y0 on the corner", P.base.color), "Zero X and Y on the stop's inner corner, which is the board's corner. Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
       fig(figSetup({ ...base, stage: 4 }, f), "Plug boards go in the same corner the same way, so their files line up too."),
     ].join(""),

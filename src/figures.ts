@@ -1,7 +1,7 @@
 // Workshop drawings: inline SVG, drawn to scale from the project's real numbers.
 // Plan views use the fixture frame: y up, X0 Y0 = the board's corner in the corner stop.
 
-import { ARM, CLAMP_R, clampLen, clampReach, partDefs, partOutline, type FixtureSettings, type PartId } from "./core/fixtures";
+import { ARM, camDims, clampReach, partDefs, partOutline, type FixtureSettings, type PartId } from "./core/fixtures";
 
 const INK = "#231c15", INK3 = "#7a6b58", TURQ = "#1c6b66", TURQ_S = "#d4e3dc", RULE = "#c9b99b", BOARD_BG = "#ddcfb5", RED = "#a8402a";
 
@@ -62,8 +62,9 @@ export function setupLayout(W: number, H: number, s: FixtureSettings): SetupLayo
     }
   }
 
-  // clamps on the two free sides, bolt in the grid hole that puts the nose in reach
-  const [rMin] = clampReach(p), L = clampLen(p) + CLAMP_R;
+  // clamps on the two free sides: pick the hole whose distance to the edge the cam covers
+  // best, then turn the cam so its round edge just touches the board
+  const cam = camDims(p), [rMin, rMax] = clampReach(p);
   const nRight = Math.ceil(s.clamps / 2), nTop = s.clamps - nRight;
   const spread = (len: number, k: number) => {
     const out: number[] = [];
@@ -73,16 +74,30 @@ export function setupLayout(W: number, H: number, s: FixtureSettings): SetupLayo
     for (let i = 0; i < k; i++) out.push(cols[Math.min(cols.length - 1, Math.round(((i + 0.5) / k) * cols.length - 0.5))]);
     return [...new Set(out)];
   };
-  const bx = gx(Math.ceil((W + rMin - g0) / p)), reachX = bx - W;
-  for (const y of spread(H, nRight)) {
-    const sPos = L - reachX; // bolt position along the slot
-    add({ id: "clamp", x: bx + sPos, y, rot: 180 }, [[sPos, 0]]);
-  }
-  const by = gx(Math.ceil((H + rMin - g0) / p)), reachY = by - H;
-  for (const x of spread(W, nTop)) {
-    const sPos = L - reachY;
-    add({ id: "clamp", x, y: by + sPos, rot: 270 }, [[sPos, 0]]);
-  }
+  const pickHole = (edge: number) => {
+    let best = gx(Math.ceil((edge + rMin + 1 - g0) / p)), bd = Infinity;
+    for (let k = Math.ceil((edge + rMin - g0) / p); gx(k) - edge <= rMax; k++) {
+      const d = gx(k) - edge;
+      if (d < rMin + 1 || d > rMax - 1) continue;
+      const score = Math.abs(d - (cam.R + cam.e * 0.55)); // well into the cam's travel
+      if (score < bd) { bd = score; best = gx(k); }
+    }
+    return best;
+  };
+  // n = unit vector from the bolt toward the board, t = along the edge
+  const placeCam = (bx: number, by: number, d: number, n: [number, number], t: [number, number]) => {
+    const c = Math.max(-1, Math.min(1, (d - cam.R) / cam.e));
+    // of the two turned positions, take the one whose handle points away from the board
+    const vOf = (sg: number): [number, number] => { const sn = sg * Math.sqrt(1 - c * c); return [c * n[0] + sn * t[0], c * n[1] + sn * t[1]]; };
+    const away = (v: [number, number]) => v[1] * n[0] - v[0] * n[1]; // handle direction . n
+    const v = away(vOf(1)) <= away(vOf(-1)) ? vOf(1) : vOf(-1); // bolt -> disc centre
+    const rot = (Math.atan2(-v[1], -v[0]) * 180) / Math.PI; // frame (-1,0) = centre -> ... hole->centre is (-e,0)
+    add({ id: "clamp", x: bx + cam.e * v[0], y: by + cam.e * v[1], rot }, [[cam.e, 0]]);
+  };
+  const bx = pickHole(W);
+  for (const y of spread(H, nRight)) placeCam(bx, y, bx - W, [-1, 0], [0, 1]);
+  const by = pickHole(H);
+  for (const x of spread(W, nTop)) placeCam(x, by, by - H, [0, -1], [1, 0]);
   return { W, H, parts, grid: [g0, p] };
 }
 
@@ -145,11 +160,17 @@ export function figSetup(o: SetupOpts, s: FixtureSettings): string {
     g += arrow(o.W * 0.55 + 25, o.H * 0.55 + 25, o.W * 0.2, o.H * 0.2, lw * 3);
   }
   if (o.stage >= 3) {
+    const cam = camDims(s.pitch), hx = cam.R + cam.handle;
     for (const pl of lay.parts.filter((q) => q.id === "clamp")) {
-      // nose direction: the lever points along -x of its frame rotated
-      const a = (pl.rot * Math.PI) / 180, tipX = pl.x + (clampLen(s.pitch) + CLAMP_R) * Math.cos(a), tipY = pl.y + (clampLen(s.pitch) + CLAMP_R) * Math.sin(a);
-      const ox = Math.cos(a + Math.PI / 2) * 30, oy = Math.sin(a + Math.PI / 2) * 30;
-      g += arrow(tipX + ox - Math.cos(a) * 22, tipY + oy - Math.sin(a) * 22, tipX + ox * 0.4 + Math.cos(a) * 2, tipY + oy * 0.4 + Math.sin(a) * 2, lw * 2.5);
+      // turning direction: the one that moves the disc toward the board (handle end moves this way)
+      const [bx, by] = pl.bolts[0];
+      const at = (da: number) => { const a = ((pl.rot + da) * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+        // rotate the frame about the bolt (frame point (e,0))
+        const px = -cam.e, py = hx; return [bx + px * c - py * sn, by + px * sn + py * c]; };
+      const dist = (da: number) => { const a = ((pl.rot + da) * Math.PI) / 180; return Math.hypot(bx - cam.e * Math.cos(a) - lay.W / 2, by - cam.e * Math.sin(a) - lay.H / 2); };
+      const dir = dist(8) < dist(-8) ? 1 : -1;
+      const [x0a, y0a] = at(0), [x1a, y1a] = at(dir * 22);
+      g += arrow(x0a, y0a, x1a, y1a, lw * 2.5);
     }
   }
   if (o.stage >= 4 || o.mini) {
@@ -165,23 +186,18 @@ export function figSetup(o: SetupOpts, s: FixtureSettings): string {
 
 /** The three parts as they come off the sheet, with names. */
 export function figKit(s: FixtureSettings): string {
-  const out = outlines(s), p = s.pitch, L = clampLen(p) + 2 * CLAMP_R, SL = 2 * p + ARM;
-  const gap = 22;
-  const items: [PartId, number, number, number][] = [ // id, dx, dy (where the part frame goes), width
-    ["corner", ARM, ARM, 2 * p + ARM],
-  ];
-  const sideX = 2 * p + ARM + gap;
-  items.push(["side", sideX, 2 * p - ARM + 10, SL]);
-  items.push(["clamp", sideX + CLAMP_R, CLAMP_R + 6, L]);
-  const f = { x0: -8, y0: -14, x1: sideX + Math.max(SL, L) + 8, y1: 2 * p + ARM + 8 };
+  const out = outlines(s), p = s.pitch, cam = camDims(p), SL = 2 * p + ARM;
+  const gap = 22, camX = 2 * p + ARM + gap + cam.R, sideX = camX + cam.R + gap;
+  const items: [PartId, number, number][] = [["corner", ARM, ARM], ["clamp", camX, cam.R], ["side", sideX, 0]]; // id, where the part frame goes
+  const f = { x0: -8, y0: -16, x1: sideX + SL + 8, y1: Math.max(2 * p + ARM, 2 * cam.R + cam.handle + cam.handleR) + 8 };
   const fs = (f.x1 - f.x0) / 34;
   let g = svgOpen(f, "fig", "The three fixture parts");
   for (const [id, dx, dy] of items) {
     g += `<path d="${pathOf(out[id], (x, y) => T(x + dx, y + dy))}" fill="${TURQ_S}" fill-rule="evenodd" stroke="${TURQ}" stroke-width="0.8"/>`;
   }
   g += text(ARM + 6, ARM + 24, "Corner stop", fs, `fill="${INK}" class="figlabel"`);
-  g += text(sideX, 2 * p - ARM + 10 + ARM + 6, `Side stop × ${s.sides}`, fs, `fill="${INK}" class="figlabel"`);
-  g += text(sideX, CLAMP_R * 2 + 12, `Offset clamp × ${s.clamps}`, fs, `fill="${INK}" class="figlabel"`);
+  g += text(sideX, ARM + 8, `Side stop × ${s.sides}`, fs, `fill="${INK}" class="figlabel"`);
+  g += text(camX - cam.R, -12, `Offset clamp × ${s.clamps}`, fs, `fill="${INK}" class="figlabel"`);
   return g + "</svg>";
 }
 
