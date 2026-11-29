@@ -424,3 +424,44 @@ export function surfacingToolpaths(wMm: number, hMm: number, mill: MillParams, z
   for (let k = 1; k <= passes; k++) cuts.push({ z: zStart - ((zStart - zEnd) * k) / passes, paths: [zig], closed: false });
   return cuts;
 }
+
+/**
+ * Trim a plug board to what lands on the base: a cut through the board along each side of
+ * `keep` (board coords, y down) that lies inside it, the cutter on the waste side. Each line is
+ * one continuous path, ramping down a step per run and back, with tabs on the last passes.
+ */
+export function trimToolpaths(wMm: number, hMm: number, keep: { x0: number; y0: number; x1: number; y1: number }, thick: number, mill: MillParams): Cut[] {
+  const R = mill.dia / 2, zEnd = -(thick + 0.2);
+  const tabH = Math.max(1, Math.min(2.5, thick * 0.3)), tabTop = -thick + tabH, tabLen = 6 + mill.dia;
+  const lines: [number, number, number, number][] = [];
+  const ext = R + 1;
+  if (keep.x0 > 0.5) lines.push([keep.x0 - R, -ext, keep.x0 - R, hMm + ext]);
+  if (keep.x1 < wMm - 0.5) lines.push([keep.x1 + R, -ext, keep.x1 + R, hMm + ext]);
+  if (keep.y0 > 0.5) lines.push([-ext, keep.y0 - R, wMm + ext, keep.y0 - R]);
+  if (keep.y1 < hMm - 0.5) lines.push([-ext, keep.y1 + R, wMm + ext, keep.y1 + R]);
+  const paths: number[][] = [], zs: number[][] = [];
+  for (const [ax, ay, bx, by] of lines) {
+    const len = Math.hypot(bx - ax, by - ay), n = Math.max(2, Math.ceil(len));
+    const nTabs = Math.max(2, Math.round(len / 90));
+    const inTab = (s: number) => {
+      for (let k = 0; k < nTabs; k++) if (Math.abs(s - ((k + 0.5) * len) / nTabs) <= tabLen / 2) return true;
+      return false;
+    };
+    const passes = Math.max(1, Math.ceil((-zEnd) / mill.stepdown - 1e-9));
+    const P: number[] = [], Z: number[] = [];
+    for (let k = 0; k <= passes; k++) {
+      const fwd = k % 2 === 0;
+      for (let i = 0; i <= n; i++) {
+        if (k > 0 && i === 0) continue; // continues from the end of the last run
+        const u = fwd ? i / n : 1 - i / n;
+        const s = u * len;
+        // ramp: each run goes one step deeper along its length; the last run stays at the bottom
+        const z = k === passes ? zEnd : zEnd * Math.min(1, (k + i / n) / passes);
+        P.push(ax + (bx - ax) * u, ay + (by - ay) * u);
+        Z.push(inTab(s) ? Math.max(z, tabTop) : z);
+      }
+    }
+    paths.push(P); zs.push(Z);
+  }
+  return lines.length ? [{ z: zEnd, paths, closed: false, zs }] : [];
+}

@@ -23,7 +23,7 @@ import type { JobRequest, JobResponse } from "./worker";
 import type { Tone } from "./core/simplify";
 import type { Part3D, StepInfo, Story, Viewer } from "./scene3d";
 import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
-import { figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
+import { figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
 
@@ -854,6 +854,7 @@ function renderRounds(): string {
         `From a ${fmt(w.thickness)} mm ${esc(w.name)} board at least <b>${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm</b>, taped down anywhere (see the steps). V-bit ${s.vAngle}°, plug depth <b>${fmt(plugD)} mm</b> (pocket + ${fmt(s.glueGap)} mm glue gap). ${fmt(p.areaMm2 / 100, 1)} cm².`,
         `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
            <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>
+           ${plugKeep(p, work!.wMm, work!.hMm).trim ? `<button class="btn small" data-nc="plug:${i}:trim:${p.wood}">↓ Trim (end mill)</button>` : ""}
            <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>${howto(pk, [
              w.thickness < THIN_MM
                ? [figTape("press", w.color), `Tape the ${fmt(w.thickness)} mm ${esc(w.name)} board into the ${fmt(plugStop(w.thickness).thick)} mm corner stop: blue tape and CA (step 6, Thin boards), no clamps. Along the stop's two edges the cutter stays above the stop and leaves a thin strip, low enough to clear the base when you glue.${plugStop(w.thickness).inSet ? "" : ` The set has no corner stop this low yet: add a ${fmt(plugStop(w.thickness).thick)} mm one in step 6.`}`]
@@ -861,6 +862,8 @@ function renderRounds(): string {
              ...(s.millOn ? [[figZero("end", "Z = 0", "X0 Y0 on its corner", w.color), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the plug board's own bottom-left corner, Z on its top. Run the clear file.`] as [string, string]] : []),
              [figZero("v", "Z = 0", s.millOn ? null : "X0 Y0 on its corner", w.color), `${s.vAngle}° V-bit${s.millOn ? ": keep X/Y, touch the top again, Z = 0" : ": zero X/Y on the plug board's corner, Z on its top"}. Run the V-carve file.`],
              [figThumb(p.loops, p.w, p.h, "#b9a98d", w.color), "The plug stands up, already mirrored."],
+             ...(plugKeep(p, work!.wMm, work!.hMm).trim ? [[figThumb(p.loops, p.w, p.h, "#b9a98d", w.color, "Trim", plugKeep(p, work!.wMm, work!.hMm).keep),
+               `Run the trim file with the end mill: it cuts off the hatched edges, which would stick out past the base when the plug is glued. Small tabs hold them until the end: cut the tabs with a knife.`] as [string, string]] : []),
              [figTape("lift", w.color), "Lift the plug board off with a putty knife and peel the tape."],
            ])}`);
     }).join("");
@@ -874,6 +877,9 @@ function renderRounds(): string {
              holdFor(P.base.thickness).taped
                ? [figTape("press", baseC), `Tape the ${esc(P.base.name)} down, pushed into the ${fmt(holdFor(P.base.thickness).corner)} mm corner stop: blue tape and CA, no clamps (step 6, Thin boards).`]
                : [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, holdItems(P.base.thickness)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
+             [figStopHeight(P.base.thickness - i * sr, holdFor(P.base.thickness).corner, baseC), holdFor(P.base.thickness).corner < P.base.thickness - i * sr
+               ? `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stays below the board's top, so nothing there is in the cutter's way.`
+               : `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stands above the board's top. Keep the cutter away from it, or use a lower stop (step 6).`],
              ...(s.millOn ? [[figZero("end", zTxt(i), xyFig(), baseC), `${fmt(s.millDia, 1)} mm end mill: ${xyHow()}, touch the top and set <b>${zTxt(i)}</b>. Run file 1.`] as [string, string]] : []),
              [figZero("v", zTxt(i), s.millOn ? null : xyFig(), baseC), `${s.vAngle}° V-bit: ${s.millOn ? "keep X/Y, " : `${xyHow()}, `}touch the top and set <b>${zTxt(i)}</b>. Run file ${s.millOn ? 2 : 1}.`],
              [figThumb(r.pocket, work!.wMm, work!.hMm, baseC, "#3b3027"), "The pocket, seen from above."],
@@ -1086,6 +1092,9 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
       ...(() => { const hi = holdItems(P.base.thickness), taped = holdFor(P.base.thickness).taped; return [
       fig(figSetup({ ...base, stage: 1 }, f, hi), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
       fig(figSetup({ ...base, stage: 2 }, f, hi), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
+      fig(figStopHeight(P.base.thickness, holdFor(P.base.thickness).corner, P.base.color), holdFor(P.base.thickness).corner < P.base.thickness
+        ? `At the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop is ${fmt(P.base.thickness - holdFor(P.base.thickness).corner)} mm lower than the board, out of the cutter's way.`
+        : `At the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stands above the ${fmt(P.base.thickness)} mm board. The files keep the cutter clear of it, but a stop lower than the board is safer.`),
       taped
         ? fig(figTape("press", P.base.color), `The corner stop is ${fmt(holdFor(P.base.thickness).corner)} mm, lower than the clamps could press against, so the board is taped instead: blue tape and CA (section 3), pushed into the corner and pressed 30 s. No side stops or clamps.`)
         : fig(figSetup({ ...base, stage: 3 }, f, hi), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
@@ -1277,6 +1286,10 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
     // the top of whatever holds this board, in this file's Z (Z0 = the plug board's top, or the base's original top)
     fixtureTop: plug ? (woods[plug.wood].thickness < THIN_MM ? plugStop(woods[plug.wood].thickness).thick - woods[plug.wood].thickness : undefined) : holdFor(P.base.thickness).h - P.base.thickness,
     stopEdges: !!plug && woods[plug.wood].thickness < THIN_MM, // keep the cutter above the corner stop along its two edges
+    trim: plug && plugKeep(plug, work.wMm, work.hMm).trim ? {
+      ...plugKeep(plug, work.wMm, work.hMm).keep, thick: woods[plug.wood].thickness,
+      mill: { dia: s.millDia, stepover: s.millStepover / 100, stepdown: s.millStepdown, feed: s.millFeed, plunge: s.millPlunge },
+    } : undefined,
     workOffset: s.zeroMode && !plug ? machineZero() : undefined,
   };
   const key = JSON.stringify([roundCache?.of === result ? jobId : -1, op, i, wj ?? "", s, woods.map((w) => [w.uid, w.thickness]), P.name, req.fixtureTop]);
@@ -1292,6 +1305,7 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
   }
   const want = part === "clear" ? files.find((f) => f.name.includes("-clear-"))
     : part === "v" ? files.find((f) => /-V\d+\./.test(f.name))
+    : (part as string) === "trim" ? files.find((f) => f.name.includes("-trim-"))
     : files[0];
   if (!want) {
     toast(part === "clear" ? "No floor here is wide enough for the end mill: only the V-carve file is needed." : "Nothing to cut in this file.");
@@ -1306,6 +1320,15 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
   } else {
     toast(`${want.name}: about ${Math.max(1, Math.round(want.seconds / 60))} min of cutting. Simulate it before running.`);
   }
+}
+
+/**
+ * The part of a plug board that lands on the base when flipped (plug board coords, y down), and
+ * whether anything sticks out past the base's edges and should be trimmed off.
+ */
+function plugKeep(p: { w: number; h: number; at: [number, number] }, W: number, H: number) {
+  const keep = { x0: Math.max(0, p.at[0] + p.w - W), x1: Math.min(p.w, p.at[0] + p.w), y0: Math.max(0, -p.at[1]), y1: Math.min(p.h, H - p.at[1]) };
+  return { keep, trim: keep.x0 > 0.5 || keep.y0 > 0.5 || keep.x1 < p.w - 0.5 || keep.y1 < p.h - 0.5 };
 }
 
 function svgFile(wMm: number, hMm: number, comment: string, loops: Float32Array[]): Blob {
@@ -1371,7 +1394,7 @@ function plugStop(T: number): { thick: number; inSet: boolean } {
 function parts3d(W: number, H: number, T: number): Part3D[] {
   const f = fxSettings();
   return setupLayout(W, H, f, holdItems(T)).parts.map((pl) => ({
-    id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts,
+    id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts,
     pivot: pl.id === "cam" ? pl.bolts[0] : undefined,
   }));
 }
@@ -1397,7 +1420,8 @@ function buildStory(): { story: Story; key: string } {
       }))),
       plug: p ? {
         board: { w: p.w, h: p.h, t: woods[p.wood].thickness, color: woods[p.wood].color }, loops: p.loops,
-        parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }]).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts })); })() : [],
+        keep: plugKeep(p, work.wMm, work.hMm).keep,
+        parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }]).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts })); })() : [],
         thin: true, at: p.at, depth: s.pocketDepth + s.glueGap,
       } : null,
     };

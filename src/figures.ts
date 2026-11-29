@@ -315,7 +315,7 @@ function bitShape(bit: Bit, x: number, tipY: number): string {
 }
 
 /** What the file cuts, on the board it cuts into (board frame: y down, origin top-left). */
-export function figThumb(loops: Float32Array[], w: number, h: number, boardColor: string, cutColor: string, caption = "What the file cuts"): string {
+export function figThumb(loops: Float32Array[], w: number, h: number, boardColor: string, cutColor: string, caption = "What the file cuts", keep?: { x0: number; y0: number; x1: number; y1: number }): string {
   const pad = Math.max(w, h) * 0.06;
   const f = { x0: -pad, y0: -pad - Math.max(w, h) * 0.08, x1: w + pad, y1: h + pad };
   let g = `<svg class="fig mini" viewBox="${n1(f.x0)} ${n1(f.y0)} ${n1(f.x1 - f.x0)} ${n1(f.y1 - f.y0)}" role="img" aria-label="${esc(caption)}" xmlns="http://www.w3.org/2000/svg">`;
@@ -324,6 +324,12 @@ export function figThumb(loops: Float32Array[], w: number, h: number, boardColor
   const d = loops.map((l) => { let s = ""; for (let i = 0; i < l.length; i += 2) s += `${i ? "L" : "M"}${n1(l[i])} ${n1(l[i + 1])}`; return s + "Z"; }).join("");
   g += `<path d="${d}" fill="${cutColor}" fill-rule="evenodd" stroke="${INK}" stroke-width="${n1(lw * 0.6)}"/>`;
   const r = Math.max(w, h) * 0.035;
+  if (keep) {
+    // the trim: what stays is outlined, what goes is hatched
+    g += `<defs><pattern id="waste" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V6" stroke="${RED}" stroke-width="${n1(lw * 1.2)}"/></pattern></defs>`;
+    g += `<path d="M0 0H${n1(w)}V${n1(h)}H0ZM${n1(keep.x0)} ${n1(keep.y0)}V${n1(keep.y1)}H${n1(keep.x1)}V${n1(keep.y0)}Z" fill="url(#waste)" fill-rule="evenodd" opacity="0.8"/>`;
+    g += `<rect x="${n1(keep.x0)}" y="${n1(keep.y0)}" width="${n1(keep.x1 - keep.x0)}" height="${n1(keep.y1 - keep.y0)}" fill="none" stroke="${RED}" stroke-width="${n1(lw * 1.6)}" stroke-dasharray="${n1(lw * 6)} ${n1(lw * 4)}"/>`;
+  }
   g += `<circle cx="0" cy="${n1(h)}" r="${n1(r)}" fill="none" stroke="${RED}" stroke-width="${n1(lw * 1.5)}"/>`;
   return g + "</svg>";
 }
@@ -416,5 +422,23 @@ export function figTape(step: TapeStep, boardColor: string): string {
     g += `<rect x="16" y="-26" width="90" height="4" fill="#e9e4d8" stroke="${INK3}" stroke-width="0.4" stroke-dasharray="2 1"/>` + board(30.4).replace(new RegExp(BLUE, "g"), "#e9e4d8");
     g += arrow(60, 60, 60, 42, 1.2) + label(66, 52, "double-sided carpet tape, press hard");
   }
+  return g + "</svg>";
+}
+
+/** Side view at the corner: the board against the stop, and how much lower the stop is. */
+export function figStopHeight(boardT: number, stopH: number, boardColor: string): string {
+  const f = { x0: 0, y0: 0, x1: 120, y1: 70 };
+  let g = svgOpen(f, "fig mini", `Corner stop ${stopH} mm against a ${boardT} mm board`);
+  const k = 30 / Math.max(boardT, stopH, 1); // mm -> drawing units
+  const base = 14, bt = boardT * k, sh = stopH * k;
+  g += `<rect x="4" y="${-base}" width="112" height="8" fill="#c9b48f" stroke="${INK}" stroke-width="0.6"/>`;
+  g += `<rect x="14" y="${-(base + sh)}" width="26" height="${n1(sh)}" fill="${TURQ_S}" stroke="${TURQ}" stroke-width="0.8"/>`;
+  g += `<rect x="40" y="${-(base + bt)}" width="66" height="${n1(bt)}" fill="${boardColor}" stroke="${INK}" stroke-width="0.8"/>`;
+  const lower = boardT - stopH;
+  g += `<path d="M8 ${n1(-(base + bt))}H112" stroke="${RED}" stroke-width="0.6" stroke-dasharray="2 1.5"/>`;
+  g += text(110, base + bt + 3, "board top: the cutter's level", 4.8, `fill="${RED}" class="figlabel" text-anchor="end"`);
+  g += text(27, base + sh / 2 - 1.5, `${n1(stopH)}`, 5.5, `fill="${TURQ}" class="figlabel" text-anchor="middle" font-weight="600"`);
+  g += text(73, base + bt / 2 - 1.5, `${n1(boardT)} mm`, 5.5, `fill="${INK}" class="figlabel" text-anchor="middle"`);
+  g += text(60, 4, lower > 0 ? `stop ${n1(lower)} mm below the top` : `stop ${n1(-lower)} mm ABOVE the top`, 5.5, `fill="${lower > 0 ? INK : RED}" class="figlabel" text-anchor="middle" font-weight="600"`);
   return g + "</svg>";
 }

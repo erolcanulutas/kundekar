@@ -2,7 +2,7 @@
 // Generates G-code files off the main thread.
 import { writeGcode, type Flavor } from "./core/gcode";
 import { packKit, sheetToolpaths, type FixtureSettings, type KitItem, type Sheet } from "./core/fixtures";
-import { plugToolpaths, pocketToolpaths, surfacingToolpaths, type MillParams, type VParams } from "./core/toolpaths";
+import { plugToolpaths, pocketToolpaths, surfacingToolpaths, trimToolpaths, type MillParams, type VParams } from "./core/toolpaths";
 
 /** hit: how far (mm) the cutter reaches past the stock's edge while below the fixtures' top; 0 = clear. */
 export interface GcodeFile { name: string; text: string; seconds: number; hit?: number; strip?: number } // strip: how far the cutter came down along the stop's edges
@@ -37,6 +37,7 @@ export interface GcodeRequest {
   title: string;
   zeroNote: string;
   fixtureTop?: number; // Z (in this file's frame) of the top of the corner stop and clamps around the stock
+  trim?: { x0: number; y0: number; x1: number; y1: number; thick: number; mill: MillParams & { feed: number; plunge: number } }; // plug: cut the board down to what lands on the base
   stopEdges?: boolean; // plug board in a low corner stop: along its left and bottom edges stay above the stop
   workOffset?: { x: number; y: number };
 }
@@ -114,6 +115,14 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       const t = plugToolpaths(q.loops, q.stockW, q.stockH, q.startDepth, q.plugDepth, q.v, q.mill);
       if (q.mill) add(`3-plug-${q.wood}-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, 1, millR);
       add(`4-plug-${q.wood}-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, 1, vR(0));
+      if (q.trim) {
+        const tm = q.trim.mill;
+        const cuts = trimToolpaths(q.stockW, q.stockH, q.trim, q.trim.thick, tm);
+        if (cuts.length) {
+          q.zeroNote += ` Trims the plug board to ${mm(q.trim.x1 - q.trim.x0)} x ${mm(q.trim.y1 - q.trim.y0)} mm, what lands on the base: cut through, with tabs; cut the tabs with a knife.`;
+          add(`4b-plug-${q.wood}-trim-${mm(tm.dia)}mm`, `${mm(tm.dia)} mm flat end mill`, cuts, tm.feed, tm.plunge, 1, () => tm.dia / 2);
+        }
+      }
     } else if (q.op === "fixture") {
       // one file per sheet; the parts are packed into the work area
       const fx = q.fixture!;

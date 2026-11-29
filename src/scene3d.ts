@@ -13,6 +13,7 @@ export interface Part3D {
   id: "corner" | "side" | "cam" | "lever";
   loops: number[][]; // outline in the part's own frame, y up (outer first, then holes)
   thick: number;
+  boltZ: number; // where the bolt head sits: the pocket floor, or the top when the sheet is too thin for a pocket
   x: number; y: number; rot: number; // placement on the spoilboard (plan, degrees)
   bolts: [number, number][]; // plan
   pivot?: [number, number]; // cams turn about this (plan)
@@ -43,7 +44,7 @@ export interface RoundStory {
   zTop: number; // the base's current top below its original top (surfacing so far), mm
   surface: number; // removed by this round's surfacing
   done: { loops: Float32Array[]; color: string }[]; // inlays from earlier rounds (base coords, y down)
-  plug: { board: Board3D; loops: Float32Array[]; parts: Part3D[]; thin: boolean; at: [number, number]; depth: number } | null; // at: where the flipped plug board's corner lands on the base (base coords, y down)
+  plug: { board: Board3D; loops: Float32Array[]; parts: Part3D[]; thin: boolean; at: [number, number]; depth: number; keep: { x0: number; y0: number; x1: number; y1: number } } | null; // at: where the flipped plug board's corner lands on the base (base coords, y down)
   mill: boolean;
   vAngle: number;
 }
@@ -159,10 +160,16 @@ export function createViewer(host: HTMLElement): Viewer {
   const ro = new ResizeObserver(resize);
   ro.observe(host);
 
+  // Only the step being played moves the camera; earlier steps replayed at their end leave it alone,
+  // so the camera can still be turned while a later step plays.
+  let camLive = false, swingBack = false;
   const apply = (k: number, p: number) => {
     reset();
+    camLive = false;
     for (let j = 0; j < k; j++) steps[j].run(1);
+    camLive = true;
     if (steps[k]) steps[k].run(p);
+    camLive = false;
   };
 
   const frame = (now: number) => {
@@ -174,7 +181,7 @@ export function createViewer(host: HTMLElement): Viewer {
       if (t >= 1) {
         t = 1;
         apply(cur, 1);
-        if (auto && cur < steps.length - 1) { cur++; t = 0; changed(); }
+        if (auto && cur < steps.length - 1) { cur++; t = 0; swingBack = true; changed(); }
         else { running = false; changed(); }
       } else apply(cur, ease(t));
     }
@@ -301,15 +308,37 @@ export function createViewer(host: HTMLElement): Viewer {
     return { line, at, empty: !pts.length };
   }
 
+  // the overview pose, so a close-up can return to it
+  const ovPos = new THREE.Vector3(), ovTarget = new THREE.Vector3();
   function frameCamera(cx: number, cz: number, span: number) {
     camera.position.set(cx + span * 0.55, span * 0.95, cz + span * 1.05);
     controls.target.set(cx, 0, cz);
+    ovPos.copy(camera.position); ovTarget.copy(controls.target);
     sun.position.set(cx + span * 0.6, span * 1.6, cz + span * 0.9);
     sun.target.position.set(cx, 0, cz);
     const sc = sun.shadow.camera as THREE.OrthographicCamera;
     sc.left = sc.bottom = -span; sc.right = sc.top = span; sc.near = 1; sc.far = span * 5;
     sc.updateProjectionMatrix();
     controls.update();
+  }
+
+  /** Close-up of the board's corner from low at the front right: the stop's height against the board's. */
+  function cornerPose(T: number) {
+    return { pos: new THREE.Vector3(95, T + 34, 125), target: new THREE.Vector3(-12, T * 0.4, 12) };
+  }
+  /** Move the camera between the overview (k = 0) and the corner close-up (k = 1). */
+  function camBlend(T: number, k: number) {
+    if (!camLive) return;
+    const c = cornerPose(T), e = ease(Math.min(1, Math.max(0, k)));
+    camera.position.lerpVectors(ovPos, c.pos, e);
+    controls.target.lerpVectors(ovTarget, c.target, e);
+  }
+  /** After a close-up step, the next step swings back to the overview in its first moments. */
+  function backFromCloseUp(steps: Step[], i: number, T: number) {
+    const nx = steps[i + 1];
+    if (!nx) return;
+    const run = nx.run;
+    nx.run = (p) => { if (swingBack) camBlend(T, 1 - seg(p, 0, 0.15)); run(p); };
   }
 
   const frameTable = (t: Table) => frameCamera(t.x0 + t.w / 2, -(t.y0 + t.h / 2), Math.max(t.w, t.h) * 1.0 + 80);
@@ -320,7 +349,7 @@ export function createViewer(host: HTMLElement): Viewer {
     const g = new THREE.Group();
     const items = parts.filter((p) => p.id === "corner" || showClamps).map((p) => {
       const m = partMesh(p);
-      const bolts = p.bolts.map(([x, y]) => bolt(x, y, p.thick - 5));
+      const bolts = p.bolts.map(([x, y]) => bolt(x, y, p.boltZ));
       g.add(m, ...bolts);
       return { p, m, bolts, rot0: m.rotation.y, x0: m.position.x, z0: m.position.z };
     });
@@ -367,7 +396,7 @@ export function createViewer(host: HTMLElement): Viewer {
           corner.bolts.forEach((bo, k) => {
             const q = seg(p, 0.45 + k * 0.12, 0.7 + k * 0.12);
             bo.visible = q > 0;
-            bo.position.y = corner.p.thick - 5 + 30 * (1 - q);
+            bo.position.y = corner.p.boltZ + 30 * (1 - q);
             bo.rotation.y = q * TAU * 3;
           });
         },
@@ -384,11 +413,12 @@ export function createViewer(host: HTMLElement): Viewer {
       });
     }
     steps.push({
-      title: "Board in", caption: s.thin ? "Push the board into the corner stop and press it down for 30 s." : `Push the board into the corner until both edges touch the stop.`, dur: 2.2,
+      title: "Board in", caption: (s.thin ? "Push the board into the corner stop and press it down for 30 s." : "Push the board into the corner until both edges touch the stop.") + " Close up: the stop stays below the board's top.", dur: 3.6,
       run: (p) => {
         board.visible = true;
-        const a = seg(p, 0, 0.45), c = seg(p, 0.45, 1);
+        const a = seg(p, 0, 0.28), c = seg(p, 0.28, 0.55);
         board.position.set(70 * (1 - c), (s.thin ? 0.6 : 0) + 60 * (1 - a), -70 * (1 - c));
+        camBlend(b.t, seg(p, 0.6, 1)); // then move in on the corner: the stop is lower than the board
       },
     });
     if (!s.thin && others.length) {
@@ -412,7 +442,7 @@ export function createViewer(host: HTMLElement): Viewer {
               o.m.position.x = o.x0 - Math.cos(o.rot0) * back;
               o.m.position.z = o.z0 + Math.sin(o.rot0) * back;
             }
-            o.bolts.forEach((bo) => { bo.visible = turn > 0.5; bo.position.y = o.p.thick - 5 + 20 * (1 - seg(turn, 0.5, 1)); bo.rotation.y = turn * TAU * 2; });
+            o.bolts.forEach((bo) => { bo.visible = turn > 0.5; bo.position.y = o.p.boltZ + 20 * (1 - seg(turn, 0.5, 1)); bo.rotation.y = turn * TAU * 2; });
           });
         },
       });
@@ -426,6 +456,7 @@ export function createViewer(host: HTMLElement): Viewer {
         (tool.userData.rot as THREE.Group).rotation.y = p * 40;
       },
     });
+    backFromCloseUp(steps, steps.findIndex((x) => x.title === "Board in"), b.t);
     return steps;
   }
 
@@ -464,8 +495,10 @@ export function createViewer(host: HTMLElement): Viewer {
     if (pl) {
       plugWhole = boardMesh(pl.board);
       plugCut = new THREE.Group();
-      backing = boxAt(pl.board.w, pl.board.t - pl.depth, pl.board.h, mat(pl.board.color));
-      backing.position.set(pl.board.w / 2, (pl.board.t - pl.depth) / 2, -pl.board.h / 2);
+      // after the plug files (and the trim, when the board would stick out past the base) only the kept part is left
+      const k = pl.keep;
+      backing = boxAt(k.x1 - k.x0, pl.board.t - pl.depth, k.y1 - k.y0, mat(pl.board.color));
+      backing.position.set((k.x0 + k.x1) / 2, (pl.board.t - pl.depth) / 2, -(pl.board.h - (k.y0 + k.y1) / 2));
       const plugPlan = toPlan(pl.loops, pl.board.h);
       const raised = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf(plugPlan, simplifyStride(plugPlan, 4000)), { depth: pl.depth, bevelEnabled: false }).rotateX(-Math.PI / 2), mat(pl.board.color));
       raised.position.y = pl.board.t - pl.depth;
@@ -508,8 +541,12 @@ export function createViewer(host: HTMLElement): Viewer {
     };
     const steps: Step[] = [
       {
-        title: "Base in", caption: s.baseThin ? "Tape the thin base down and push it into the corner stop." : "Clamp the base in the corner stop, the same way round as always.", dur: 2,
-        run: (p) => { const a = seg(p, 0, 0.5), c = seg(p, 0.5, 1); base.position.set(70 * (1 - c), 60 * (1 - a), -70 * (1 - c)); },
+        title: "Base in", caption: (s.baseThin ? "Tape the base down and push it into the corner stop." : "Clamp the base in the corner stop, the same way round as always.") + " Close up: the stop stays below the board's top, out of the cutter's way.", dur: 3.6,
+        run: (p) => {
+          const a = seg(p, 0, 0.28), c = seg(p, 0.28, 0.55);
+          base.position.set(70 * (1 - c), 60 * (1 - a), -70 * (1 - c));
+          camBlend(topNow, seg(p, 0.6, 1)); // then move in on the corner
+        },
       },
     ];
     if (s.mill && !clearTrack.empty) steps.push({
@@ -580,6 +617,7 @@ export function createViewer(host: HTMLElement): Viewer {
         (surf.userData.rot as THREE.Group).rotation.y = p * 300;
       },
     });
+    backFromCloseUp(steps, 0, topNow);
     return steps;
   }
 
@@ -596,7 +634,11 @@ export function createViewer(host: HTMLElement): Viewer {
       resize();
       return steps.map((s) => ({ title: s.title, caption: s.caption }));
     },
-    goto(k, play) { cur = Math.max(0, Math.min(steps.length - 1, k)); t = 0; apply(cur, 0); running = play; auto = false; changed(); },
+    goto(k, play) {
+      cur = Math.max(0, Math.min(steps.length - 1, k)); t = 0; swingBack = false;
+      camera.position.copy(ovPos); controls.target.copy(ovTarget); // each chosen step starts from the overview
+      apply(cur, 0); running = play; auto = false; changed();
+    },
     play() { if (t >= 1) { t = 0; } if (!running && cur >= steps.length - 1 && t >= 1) cur = 0; running = true; auto = true; changed(); },
     pause() { running = false; changed(); },
     playing: () => running,
