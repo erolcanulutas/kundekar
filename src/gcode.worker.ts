@@ -78,7 +78,7 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       });
       const lines = out.text.split("\n");
       lines.splice(1, 0, `(Estimated time about ${Math.max(1, Math.round(out.seconds / 60))} min)`);
-      files.push({ name: `${q.prefix}${fx.part === "clamp" ? fx.s.clampStyle + "-clamp" : fx.part}-x${fx.count}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds });
+      files.push({ name: `${q.prefix}${fx.part === "cam" || fx.part === "lever" ? fx.part + "-clamp" : fx.part}-x${fx.count}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds });
     } else {
       const cuts = surfacingToolpaths(q.stockW, q.stockH, q.surf, q.zStart, q.zEnd);
       add(`5-surface-${mm(q.surf.dia)}mm`, `${mm(q.surf.dia)} mm surfacing bit`, cuts, q.surf.feed, q.surf.plunge, q.zStart + 1);

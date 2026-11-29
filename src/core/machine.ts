@@ -49,9 +49,14 @@ export interface MachineSettings {
   fxFeed: number;
   fxPlunge: number;
   fxStepdown: number;
+  fxCornerLen: number; // corner stop arm length
   fxSide: number; // how many side stops
-  fxClamp: number; // how many offset clamps
-  fxClampStyle: number; // 0 = cam clamp, 1 = lever clamp with a slot
+  fxSideLen: number;
+  fxCams: number; // cam clamps: round lobe, curved handle
+  fxCamDia: number;
+  fxCamHandle: number;
+  fxLevers: number; // lever clamps: slot, round nose
+  fxLeverLen: number;
 }
 
 export type NumericSetting = { [K in keyof MachineSettings]: MachineSettings[K] extends number ? K : never }[keyof MachineSettings];
@@ -98,9 +103,14 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   fxFeed: 1000,
   fxPlunge: 300,
   fxStepdown: 2,
+  fxCornerLen: 100,
   fxSide: 2,
-  fxClamp: 4,
-  fxClampStyle: 0,
+  fxSideLen: 140,
+  fxCams: 2,
+  fxCamDia: 76,
+  fxCamHandle: 90,
+  fxLevers: 2,
+  fxLeverLen: 145,
 };
 
 export const SIZE_PRESETS: { label: string; widthMm: number; heightMm: number }[] = [

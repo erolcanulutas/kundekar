@@ -18,8 +18,8 @@ import ProcessWorker from "./worker?worker";
 import GcodeWorker from "./gcode.worker?worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
-import { BOLTS, boltLength, cbDepth, clampReach, partDefs, type FixtureSettings, type PartId } from "./core/fixtures";
-import { figKit, figSection, figSetup, figThumb, figZero, outlines } from "./figures";
+import { BOLTS, boltLength, camDims, cbDepth, clampReach, partDefs, SIZES, type FixtureSettings, type PartId } from "./core/fixtures";
+import { figKit, figSection, figSetup, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
 
@@ -851,8 +851,15 @@ function renderRounds(): string {
 
 function fxSettings(): FixtureSettings {
   const s = P.settings;
-  return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown, sides: s.fxSide, clamps: s.fxClamp, clampStyle: s.fxClampStyle ? "lever" : "cam" };
+  return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown,
+    cornerLen: s.fxCornerLen, sides: s.fxSide, sideLen: s.fxSideLen, cams: s.fxCams, camDia: s.fxCamDia, camHandle: s.fxCamHandle, levers: s.fxLevers, leverLen: s.fxLeverLen };
 }
+
+/** Kit size fields in the project settings, by fixture setting name. */
+const FX_KEYS: Partial<Record<keyof FixtureSettings, NumericSetting>> = {
+  cornerLen: "fxCornerLen", sideLen: "fxSideLen", camDia: "fxCamDia", camHandle: "fxCamHandle", leverLen: "fxLeverLen",
+};
+const kitCount = (id: PartId, f: FixtureSettings) => (id === "corner" ? 1 : id === "side" ? f.sides : id === "cam" ? f.cams : f.levers);
 
 function fxWarnings(): string[] {
   const f = fxSettings(), b = BOLTS[f.bolt], w: string[] = [];
@@ -863,12 +870,19 @@ function fxWarnings(): string[] {
     w.push(`The kit stands ${fmt(over)} mm above your thinnest board (${fmt(thinnest)} mm). Raise Safe height in step 3 to at least ${fmt(over + 3)} mm, or cut the kit from thinner sheet.`);
   }
   if (!cbDepth(f)) w.push(`A ${fmt(f.thick)} mm sheet is too thin to sink the bolt heads; they stand ${fmt(b.headH)} mm proud.`);
+  if (f.cams > 0 && 2 * camDims(f).e < f.pitch) {
+    const [a, c] = clampReach("cam", f);
+    w.push(`Cams this size reach ${fmt(a, 0)}–${fmt(c, 0)} mm from a hole, less than the ${fmt(f.pitch, 0)} mm grid: on some boards no hole is in reach. A lobe of at least ${fmt(f.pitch + 2 * (BOLTS[f.bolt].head / 2 + 6.5), 0)} mm always reaches.`);
+  }
+  const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
+  const missing = setupLayout(W, H, f).missing;
+  if (missing) w.push(`${missing} clamp${missing > 1 ? "s don't" : " doesn't"} fit around this board in the drawing: too many for its size, or none in reach of a hole.`);
   return w;
 }
 
 const fig = (svg: string, cap: string) => `<li><button class="figbtn" data-fig aria-label="Enlarge">${svg}</button><span>${cap}</span></li>`;
 
-function boltCount(f: FixtureSettings) { return 3 + 2 * f.sides + f.clamps; }
+function boltCount(f: FixtureSettings) { return 3 + 2 * f.sides + f.cams + f.levers; }
 
 function fixingLive(): { kit: string; steps: string; info: string; warns: string } {
   const f = fxSettings();
@@ -880,13 +894,14 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
     kit: `<button class="figbtn wide" data-fig aria-label="Enlarge">${figKit(f)}</button>`,
     info: `<dt>Bolts to buy</dt><dd>${boltCount(f)} × ${boltLength(f)}</dd>
       <dt>Bolt holes</dt><dd>⌀ ${fmt(BOLTS[f.bolt].clear)} mm${cb ? `, heads sunk ${fmt(cb)} mm` : ""}</dd>
-      <dt>Clamp reach</dt><dd>${clampReach(f.pitch, f.clampStyle).map((v) => fmt(v, 0)).join("–")} mm from a hole</dd>`,
+      ${f.cams ? `<dt>Cam reach</dt><dd>${clampReach("cam", f).map((v) => fmt(v, 0)).join("–")} mm from a hole</dd>` : ""}
+      ${f.levers ? `<dt>Lever reach</dt><dd>${clampReach("lever", f).map((v) => fmt(v, 0)).join("–")} mm from a hole</dd>` : ""}`,
     steps: [
       fig(figSetup({ ...base, stage: 1 }, f), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
       fig(figSetup({ ...base, stage: 2 }, f), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
-      fig(figSetup({ ...base, stage: 3 }, f), f.clampStyle === "lever"
-        ? "Bolt the side stops in line with the corner stop. Put each lever clamp on the hole drawn, slide it until the nose touches the board, swing it toward square so it presses, then tighten."
-        : "Bolt the side stops in line with the corner stop. Put each cam clamp on the hole drawn, turn it by the handle until the round lobe presses the board, then tighten the bolt."),
+      fig(figSetup({ ...base, stage: 3 }, f), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
+        + (f.cams ? " Cam clamp: turn it by the handle until the round lobe presses the board, then tighten the bolt." : "")
+        + (f.levers ? " Lever clamp: slide it until the nose touches the board, swing it toward square so it presses, then tighten." : "")),
       fig(figZero("end", "Z = 0", "X0 Y0 on the corner", P.base.color), "Zero X and Y on the stop's inner corner, which is the board's corner. Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
       fig(figSetup({ ...base, stage: 4 }, f), "Plug boards go in the same corner the same way, so their files line up too."),
     ].join(""),
@@ -897,18 +912,31 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
 function renderFixing(): string {
   const s = P.settings;
   const bolts = [5, 6, 8].map((b) => `<button data-fxbolt="${b}" aria-pressed="${s.fxBolt === b}">M${b}</button>`).join("");
-  const parts: [PartId, string, number][] = [["corner", "Corner stop", 1], ["side", "Side stops", s.fxSide], ["clamp", s.fxClampStyle ? "Lever clamps" : "Cam clamps", s.fxClamp]];
+  const f = fxSettings();
+  const sizeSeg = (id: PartId) => {
+    const cur = (["S", "M", "L"] as const).find((k) => Object.entries(SIZES[id][k]).every(([key, v]) => f[key as keyof FixtureSettings] === v));
+    return `<span class="seg" role="group" aria-label="Size">${(["S", "M", "L"] as const).map((k) => `<button data-fxsize="${id}:${k}" aria-pressed="${cur === k}">${k}</button>`).join("")}</span>`;
+  };
+  const part = (id: PartId, name: string, what: string, count: string, dims: string) => {
+    const n = kitCount(id, f);
+    return `<div class="kitpart">
+      <div class="kp-head"><b>${name}</b>${sizeSeg(id)}</div>
+      <p class="hint">${what}</p>
+      ${count}${dims}
+      ${n > 0 ? `<p class="kp-files"><button class="btn small" data-fx="${id}">↓ G-code${n > 1 ? ` (× ${n})` : ""}</button><button class="btn small ghost" data-fxsvg="${id}">SVG</button></p>` : ""}
+    </div>`;
+  };
   return `${head(6, "Fixing", "Every board goes into the same corner, held the same way, so all files line up across days of gluing. Cut this kit once from sheet stock; it bolts into your spoilboard's hole grid.")}
     <div class="sec"><h3>1 · The kit <span>cut it on your machine</span></h3>
       <div data-live="fxkit"></div>
       ${numField("fxThick", "Sheet thickness", "Plywood or MDF. Not thicker than your thinnest board, or raise Safe height.", 3, 40, 0.5)}
       ${numField("fxPitch", "Spoilboard hole grid", "Distance between the threaded holes or inserts.", 20, 200, 1)}
       <div class="field"><label>Bolts</label><span class="seg" role="group" aria-label="Bolt size">${bolts}</span><span class="hint">The thread in your spoilboard.</span></div>
-      ${numField("fxSide", "Side stops", "Extend the corner's faces along long boards.", 0, 6, 1, "pcs")}
-      <div class="field"><label>Offset clamp</label><span class="seg" role="group" aria-label="Clamp style">
-        <button data-fxclamp="0" aria-pressed="${!s.fxClampStyle}">Cam</button><button data-fxclamp="1" aria-pressed="${!!s.fxClampStyle}">Lever</button></span>
-        <span class="hint">${s.fxClampStyle ? "A straight lever with a slot: slide it to the board, swing it to wedge, tighten." : "A round lobe with a curved handle: turn it until the lobe presses the board, tighten."}</span></div>
-      ${numField("fxClamp", "Offset clamps", "Press the board into the corner from the two free sides.", 0, 8, 1, "pcs")}
+      ${part("corner", "Corner stop", "The board's corner sits in it. One per machine.", "", numField("fxCornerLen", "Arm length", "From the inner corner.", 40, 400, 5))}
+      ${part("side", "Side stops", "Extend the corner's faces along long boards.", numField("fxSide", "How many", "", 0, 6, 1, "pcs"), numField("fxSideLen", "Length", "", 50, 600, 5))}
+      ${part("cam", "Cam clamps", "Round lobe, curved handle: turn it until the lobe presses the board, then tighten.", numField("fxCams", "How many", "", 0, 8, 1, "pcs"),
+        numField("fxCamDia", "Lobe diameter", "Bigger lobes reach further from a hole.", 40, 160, 1) + numField("fxCamHandle", "Handle length", "Beyond the lobe.", 30, 200, 5))}
+      ${part("lever", "Lever clamps", "Slot and round nose: slide it to the board, swing it to wedge, then tighten.", numField("fxLevers", "How many", "", 0, 8, 1, "pcs"), numField("fxLeverLen", "Length", "", 80, 400, 5))}
       <details class="more"><summary>Cutter for the kit</summary>
         ${numField("fxTool", "End mill diameter", "", 1, 12, 0.025)}
         ${numField("fxFeed", "Feed", "", 50, 10000, 50, "mm/min")}
@@ -916,8 +944,6 @@ function renderFixing(): string {
         ${numField("fxStepdown", "Depth per lap", "Holes and outlines are cut as a continuous ramp, this much deeper each lap.", 0.2, 10, 0.1)}
       </details>
       <dl class="readout" data-live="fxinfo"></dl>
-      <ul class="kitfiles">${parts.filter(([, , c]) => c > 0).map(([id, name, c]) => `<li><b>${name}${c > 1 ? ` × ${c}` : ""}</b>
-        <button class="btn small" data-fx="${id}">↓ G-code</button><button class="btn small ghost" data-fxsvg="${id}">SVG</button></li>`).join("")}</ul>
       <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
       <div data-live="fxwarns"></div>
     </div>
@@ -935,12 +961,12 @@ function downloadFixtureSvg(id: PartId) {
 <svg xmlns="http://www.w3.org/2000/svg" width="${fmt(w, 3)}mm" height="${fmt(h, 3)}mm" viewBox="0 0 ${fmt(w, 3)} ${fmt(h, 3)}">
   <path fill="#000" fill-rule="evenodd" d="${d}"/>
 </svg>
-`], { type: "image/svg+xml" }), `kundekar-kit-${id === "clamp" ? f.clampStyle + "-clamp" : id}.svg`);
+`], { type: "image/svg+xml" }), `kundekar-kit-${id === "cam" || id === "lever" ? id + "-clamp" : id}.svg`);
 }
 
 async function downloadFixture(id: PartId, btn: HTMLButtonElement) {
   const f = fxSettings(), s = P.settings;
-  const count = id === "corner" ? 1 : id === "side" ? f.sides : f.clamps;
+  const count = kitCount(id, f);
   const warn = fxWarnings().find((w) => w.includes("cutter"));
   if (warn) { toast(warn); return; }
   const key = JSON.stringify(["fx", id, count, f, s.rpm, s.safeZ, s.flavor]);
@@ -1804,8 +1830,12 @@ function bindPanel() {
     if (fxs) { downloadFixtureSvg(fxs); return; }
     const fxb = t.closest<HTMLElement>("[data-fxbolt]")?.dataset.fxbolt;
     if (fxb) { P.settings.fxBolt = Number(fxb); touch(false); renderPanel(); return; }
-    const fxc = t.closest<HTMLElement>("[data-fxclamp]")?.dataset.fxclamp;
-    if (fxc !== undefined) { P.settings.fxClampStyle = Number(fxc); touch(false); renderPanel(); return; }
+    const fxz = t.closest<HTMLElement>("[data-fxsize]")?.dataset.fxsize;
+    if (fxz) {
+      const [id, k] = fxz.split(":") as [PartId, "S" | "M" | "L"];
+      for (const [key, v] of Object.entries(SIZES[id][k])) { const mk = FX_KEYS[key as keyof FixtureSettings]; if (mk) P.settings[mk] = v as number; }
+      touch(false); renderPanel(); return;
+    }
     const figb = t.closest<HTMLElement>("[data-fig]");
     if (figb) { openFigure(figb); return; }
     const mt = t.closest<HTMLElement>("[data-masktool]")?.dataset.masktool as "keep" | "cut" | undefined;
@@ -1919,6 +1949,8 @@ function bindPanel() {
 
   panel.onchange = (e) => {
     const t = e.target as HTMLInputElement;
+    // kit numbers: redraw the panel once the value is committed (size buttons, file buttons)
+    if (t.dataset.set?.startsWith("fx") && P.step === "fixing") { const id = t.id; renderPanel(); $<HTMLInputElement>(`#${id}`)?.focus(); return; }
     if (t.dataset.task) {
       const key = t.dataset.task;
       if (t.checked) { P.done[key] = Date.now(); P.log.push({ t: Date.now(), text: `Done: ${key}` }); }
@@ -2060,7 +2092,7 @@ function setSetting(key: NumericSetting, v: number) {
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], fxClamp: [0, 8], fxClampStyle: [0, 1],
+    fxSide: [0, 6], fxCornerLen: [40, 400], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);

@@ -1,5 +1,5 @@
 // Workholding kit cut from sheet stock on the same machine: an L-shaped corner
-// stop, straight side stops and slotted offset clamps, all bolted into the
+// stop, straight side stops, cam clamps and slotted lever clamps, all bolted into the
 // spoilboard's hole grid.
 //
 // Parts are described as "inside" tests in their own millimetre frame (y up),
@@ -9,7 +9,8 @@
 
 import { fieldFromMask, iso, type Cut, type Field } from "./toolpaths";
 
-export type PartId = "corner" | "side" | "clamp";
+export type PartId = "corner" | "side" | "cam" | "lever";
+export const PART_IDS: PartId[] = ["corner", "side", "cam", "lever"];
 
 export interface FixtureSettings {
   thick: number; // sheet thickness
@@ -19,13 +20,23 @@ export interface FixtureSettings {
   feed: number;
   plunge: number;
   stepdown: number;
+  cornerLen: number; // corner stop: arm length from the inner corner
   sides: number; // side stops in the kit
-  clamps: number; // offset clamps in the kit
-  clampStyle: ClampStyle;
+  sideLen: number;
+  cams: number; // cam clamps: round lobe, curved handle
+  camDia: number;
+  camHandle: number; // handle length beyond the lobe
+  levers: number; // lever clamps: slot and round nose
+  leverLen: number;
 }
 
-/** "cam": eccentric lobe with a curved handle; "lever": straight lever with a slot and a round nose. */
-export type ClampStyle = "cam" | "lever";
+/** Ready-made sizes; every number can also be typed in. */
+export const SIZES: Record<PartId, Record<"S" | "M" | "L", Partial<FixtureSettings>>> = {
+  corner: { S: { cornerLen: 80 }, M: { cornerLen: 100 }, L: { cornerLen: 150 } },
+  side: { S: { sideLen: 90 }, M: { sideLen: 140 }, L: { sideLen: 240 } },
+  cam: { S: { camDia: 60, camHandle: 70 }, M: { camDia: 76, camHandle: 90 }, L: { camDia: 96, camHandle: 120 } },
+  lever: { S: { leverLen: 110 }, M: { leverLen: 145 }, L: { leverLen: 190 } },
+};
 
 export const BOLTS: Record<number, { clear: number; head: number; headH: number }> = {
   5: { clear: 5.5, head: 8.5, headH: 5 },
@@ -43,7 +54,7 @@ export interface PartDef {
   material: (x: number, y: number) => boolean; // solid after through holes
   counterbore: (x: number, y: number) => boolean; // pocket from the top, cbDepth deep
   noTab: (x: number, y: number) => boolean; // reference faces: keep tabs away
-  bolts: [number, number][]; // bolt centres
+  bolts: [number, number][]; // bolt centres (lever: the two ends of its slot)
 }
 
 const disc = (cx: number, cy: number, r: number) => (x: number, y: number) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
@@ -77,96 +88,109 @@ export function boltLength(s: FixtureSettings): string {
 /**
  * Cam clamp: a round lobe of radius R whose bolt hole sits e off centre, and a
  * curved handle that tapers to a rounded tip. Turning it moves the lobe's edge
- * between R - e and R + e from the bolt, more than one grid pitch, so some hole
+ * between R - e and R + e from the bolt. When 2e covers a grid pitch, some hole
  * always reaches.
  */
-export function camDims(pitch: number) {
-  const e = pitch / 2 + 1;
-  const R = Math.max(26, e + 12);
-  const L = R * 2.4; // handle length beyond the lobe
+export function camDims(s: FixtureSettings) {
+  const R = s.camDia / 2, hh = BOLTS[s.bolt].head / 2 + 0.5;
+  const e = Math.max(2, Math.min(s.pitch / 2 + 1, R - hh - 6));
+  const L = s.camHandle;
   // handle centre line: quadratic Bezier from inside the lobe, curving back over the hole side
   const P0: [number, number] = [-R * 0.1, R * 0.45], P1: [number, number] = [R * 0.75, R + L * 0.45], P2: [number, number] = [-L * 0.2, R + L];
-  return { R, e, L, P0, P1, P2, root: R * 0.6, tip: 7 };
+  return { R, e, L, P0, P1, P2, root: R * 0.6, tip: Math.max(5, R * 0.18) };
 }
-export function camHandle(pitch: number, t: number): [number, number, number] {
-  const c = camDims(pitch), u = 1 - t;
+export function camHandle(s: FixtureSettings, t: number): [number, number, number] {
+  const c = camDims(s), u = 1 - t;
   return [u * u * c.P0[0] + 2 * u * t * c.P1[0] + t * t * c.P2[0], u * u * c.P0[1] + 2 * u * t * c.P1[1] + t * t * c.P2[1], c.root + (c.tip - c.root) * Math.pow(t, 0.8)];
 }
 
-/** Lever clamp: slot one grid pitch long behind a round nose. */
+/** Lever clamp: a slot (up to one grid pitch) behind a round nose. */
 export const LEVER_R = ARM / 2;
-export const leverLen = (pitch: number) => pitch + 35;
+export function leverDims(s: FixtureSettings) {
+  const nose = Math.max(30, s.leverLen - 2 * LEVER_R); // slot back end to nose centre
+  const slot = Math.max(0, Math.min(s.pitch, nose - 15));
+  return { nose, slot };
+}
 
-export function clampReach(pitch: number, style: ClampStyle): [number, number] {
-  if (style === "lever") { const L = leverLen(pitch) + LEVER_R; return [L - pitch, L]; }
-  const { R, e } = camDims(pitch);
+/** Distance range from a bolt to the board edge the clamp can press. */
+export function clampReach(kind: "cam" | "lever", s: FixtureSettings): [number, number] {
+  if (kind === "lever") { const { nose, slot } = leverDims(s); return [nose + LEVER_R - slot, nose + LEVER_R]; }
+  const { R, e } = camDims(s);
   return [R - e, R + e];
+}
+
+/** Bolt holes along a stop of length len, one pitch apart, centred. */
+function holesAlong(len: number, p: number, margin: number): number[] {
+  const n = Math.max(1, Math.floor((len - 2 * margin) / p + 1e-9) + 1);
+  const start = (len - (n - 1) * p) / 2;
+  return Array.from({ length: n }, (_, k) => start + k * p);
 }
 
 export function partDefs(s: FixtureSettings, R: number): Record<PartId, PartDef> {
   const p = s.pitch, b = BOLTS[s.bolt], hc = b.clear / 2, hh = b.head / 2 + 0.5;
   const cb = cbDepth(s) > 0;
+  const holeTest = (hs: [number, number][], r: number) => (x: number, y: number) => hs.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r);
 
-  // Corner stop: inner corner at (0,0), the board sits in x >= 0, y >= 0.
-  const A = 2 * p, w = ARM, h = -w / 2;
-  const cHoles: [number, number][] = [[h, h], [h + p, h], [h + 2 * p, h], [h, h + p], [h, h + 2 * p]];
+  // Corner stop: inner corner at (0,0), the board sits in x >= 0, y >= 0. Holes from the corner hole outwards.
+  const A = Math.max(p * 0.6, s.cornerLen), w = ARM, h = -w / 2;
+  const cHoles: [number, number][] = [[h, h]];
+  for (let k = 1; h + k * p <= A - 12; k++) cHoles.push([h + k * p, h], [h, h + k * p]);
   const rr = R + 0.75, ra = rr * 0.45; // relief so the board's corner never meets the cutter's fillet
   const cornerSolid = any([rrect(-w, -w, A, 0, 5), rrect(-w, -w, 0, A, 5)]);
   const cornerRelief = disc(-ra, -ra, rr);
+  const cHole = holeTest(cHoles, hc), cCb = holeTest(cHoles, hh);
   const corner: PartDef = {
     id: "corner", name: "Corner stop",
     x0: -w, y0: -w, x1: A, y1: A,
-    material: (x, y) => cornerSolid(x, y) && !cornerRelief(x, y) && !cHoles.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 <= hc * hc),
-    counterbore: (x, y) => cb && cHoles.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 <= hh * hh),
+    material: (x, y) => cornerSolid(x, y) && !cornerRelief(x, y) && !cHole(x, y),
+    counterbore: (x, y) => cb && cCb(x, y),
     noTab: (x, y) => x > -3 && y > -3, // the two inner faces the board butts against
     bolts: cHoles,
   };
 
   // Side stop: a straight fence, both long faces are references.
-  const SL = 2 * p + w;
-  const sHoles: [number, number][] = [[w / 2, w / 2], [w / 2 + p, w / 2], [w / 2 + 2 * p, w / 2]];
+  const SL = Math.max(ARM + 10, s.sideLen);
+  const sHoles = holesAlong(SL, p, w / 2).map((x): [number, number] => [x, w / 2]);
   const sideSolid = rrect(0, 0, SL, w, 3);
+  const sHole = holeTest(sHoles, hc), sCb = holeTest(sHoles, hh);
   const side: PartDef = {
     id: "side", name: "Side stop",
     x0: 0, y0: 0, x1: SL, y1: w,
-    material: (x, y) => sideSolid(x, y) && !sHoles.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 <= hc * hc),
-    counterbore: (x, y) => cb && sHoles.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 <= hh * hh),
+    material: (x, y) => sideSolid(x, y) && !sHole(x, y),
+    counterbore: (x, y) => cb && sCb(x, y),
     noTab: (x) => x > 8 && x < SL - 8, // tabs on the short ends only
     bolts: sHoles,
   };
 
-  let clamp: PartDef;
-  if (s.clampStyle === "lever") {
-    // Lever: slide it until the nose touches the board, swing it toward square to wedge, tighten.
-    const L = leverLen(p);
-    const body = capsule(0, 0, L, 0, LEVER_R);
-    const slot = capsule(0, 0, p, 0, hc), slotCb = capsule(0, 0, p, 0, hh);
-    clamp = {
-      id: "clamp", name: "Lever clamp",
-      x0: -LEVER_R, y0: -LEVER_R, x1: L + LEVER_R, y1: LEVER_R,
-      material: (x, y) => body(x, y) && !slot(x, y),
-      counterbore: (x, y) => cb && slotCb(x, y),
-      noTab: (x) => x > L - 4 || x < 0, // nose and back end stay smooth
-      bolts: [[0, 0], [p, 0]],
-    };
-  } else {
-    // Cam: lobe centred at (0,0), bolt hole at (e,0), curved handle sweeping up from the lobe.
-    const cam = camDims(p);
-    const blobs: [number, number, number][] = [];
-    for (let k = 0; k <= 160; k++) blobs.push(camHandle(p, k / 160));
-    let hx0 = Infinity, hx1 = -Infinity, hy1 = -Infinity;
-    for (const [x, y, r] of blobs) { hx0 = Math.min(hx0, x - r); hx1 = Math.max(hx1, x + r); hy1 = Math.max(hy1, y + r); }
-    const handle = (x: number, y: number) => blobs.some(([cx, cy, r]) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r);
-    clamp = {
-      id: "clamp", name: "Cam clamp",
-      x0: Math.min(-cam.R, hx0), y0: -cam.R, x1: Math.max(cam.R, hx1), y1: hy1,
-      material: (x, y) => (x * x + y * y <= cam.R * cam.R || handle(x, y)) && (x - cam.e) ** 2 + y * y > hc * hc,
-      counterbore: (x, y) => cb && (x - cam.e) ** 2 + y * y <= hh * hh,
-      noTab: (x, y) => x * x + y * y < (cam.R + 3) ** 2, // the lobe presses the board: tabs on the handle only
-      bolts: [[cam.e, 0]],
-    };
-  }
-  return { corner, side, clamp };
+  // Lever: slide it until the nose touches the board, swing it toward square to wedge, tighten.
+  const lv = leverDims(s);
+  const lBody = capsule(0, 0, lv.nose, 0, LEVER_R);
+  const slot = capsule(0, 0, lv.slot, 0, hc), slotCb = capsule(0, 0, lv.slot, 0, hh);
+  const lever: PartDef = {
+    id: "lever", name: "Lever clamp",
+    x0: -LEVER_R, y0: -LEVER_R, x1: lv.nose + LEVER_R, y1: LEVER_R,
+    material: (x, y) => lBody(x, y) && !slot(x, y),
+    counterbore: (x, y) => cb && slotCb(x, y),
+    noTab: (x) => x > lv.nose - 4 || x < 0, // nose and back end stay smooth
+    bolts: [[0, 0], [lv.slot, 0]],
+  };
+
+  // Cam: lobe centred at (0,0), bolt hole at (e,0), curved handle sweeping up from the lobe.
+  const cam = camDims(s);
+  const blobs: [number, number, number][] = [];
+  for (let k = 0; k <= 160; k++) blobs.push(camHandle(s, k / 160));
+  let hx0 = Infinity, hx1 = -Infinity, hy1 = -Infinity;
+  for (const [x, y, r] of blobs) { hx0 = Math.min(hx0, x - r); hx1 = Math.max(hx1, x + r); hy1 = Math.max(hy1, y + r); }
+  const handle = (x: number, y: number) => blobs.some(([cx, cy, r]) => Math.abs(y - cy) <= r && (x - cx) ** 2 + (y - cy) ** 2 <= r * r);
+  const camPart: PartDef = {
+    id: "cam", name: "Cam clamp",
+    x0: Math.min(-cam.R, hx0), y0: -cam.R, x1: Math.max(cam.R, hx1), y1: hy1,
+    material: (x, y) => (x * x + y * y <= cam.R * cam.R || handle(x, y)) && (x - cam.e) ** 2 + y * y > hc * hc,
+    counterbore: (x, y) => cb && (x - cam.e) ** 2 + y * y <= hh * hh,
+    noTab: (x, y) => x * x + y * y < (cam.R + 3) ** 2, // the lobe presses the board: tabs on the handle only
+    bolts: [[cam.e, 0]],
+  };
+  return { corner, side, cam: camPart, lever };
 }
 
 function fieldOf(def: PartDef, test: (x: number, y: number) => boolean, res: number, m: number): Field {

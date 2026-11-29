@@ -365,3 +365,8 @@ dialog.figdlg { width: min(1000px, 94vw); }
 .figbig svg.fig { max-height: 72vh; }
 .figbig svg.fig.mini { max-height: 60vh; }
 dialog.figdlg .dlg-body { max-height: 85vh; }
+.kitpart { border: 1px solid var(--rule-soft); border-radius: var(--r); background: var(--card); padding: 10px 12px 4px; margin: 0 0 10px; }
+.kitpart .kp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.kitpart .kp-head b { font-weight: 600; }
+.kitpart > .hint { margin: 4px 0 8px; display: block; }
+.kitpart .kp-files { display: flex; gap: 6px; margin: 2px 0 8px; }
