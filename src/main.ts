@@ -1187,8 +1187,9 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement) {
   const items = id === "set" ? kitItems(f) : [{ id, count: 1, s: f }];
   const count = items.reduce((a, it) => a + it.count, 0);
   if (!count) return;
-  const warn = fxWarnings().find((w) => w.includes("cutter"));
-  if (warn) { toast(warn); return; }
+  // only a cutter too big for the bolt holes stops the download; other warnings are advice
+  const fb = BOLTS[f.bolt];
+  if (f.tool > fb.clear - 0.3) { toast(`A ${fmt(f.tool)} mm cutter can't cut the ${fmt(fb.clear)} mm bolt holes. Use a smaller end mill (Cutter for the kit).`); return; }
   const [maxW, maxH] = kitArea();
   const fileBase = id === "set" ? "set" : `${id === "cam" || id === "lever" ? id + "-clamp" : id}-x${count}`;
   const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0]);
