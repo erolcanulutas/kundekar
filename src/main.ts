@@ -1052,7 +1052,7 @@ function startNest(budgetMs: number) {
     if (better) { nest.sheets = r.sheets; nest.area = r.area; }
     nest.tries = baseTries + r.tries;
     if (r.done) { nest.running = false; nestWorker?.terminate(); nestWorker = null; }
-    if (P.step === "fixing") $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet));
+    if (P.step === "fixing" && !$("[data-fxset][data-busy]")) $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet));
   };
   nestWorker.postMessage({ id, items, s: f, maxW: mw, maxH: mh, budgetMs, seed: Math.floor(Math.random() * 2 ** 31) } satisfies NestRequest);
 }
@@ -1212,17 +1212,15 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement) {
   const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0]);
   let files = gcodeCache.get(key);
   if (!files) {
-    const label = btn.textContent;
-    btn.disabled = true; btn.textContent = "Generating…";
     const name = id === "set" ? "the whole set" : partDefs(f, f.tool / 2)[id].name;
-    const res = await runGcode({
+    const res = await generateWith(btn, {
       id: ++gcodeSeq, op: "fixture", fixture: { items, s: f, maxW, maxH, name: fileBase, sheets: id === "set" ? kitSheets(f).sheets : undefined },
       loops: [], stockW: 0, stockH: 0, v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill: null,
       surf: { dia: s.surfDia, stepover: 0.4, stepdown: 1, feed: s.surfFeed, plunge: s.millPlunge },
       rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
       prefix: "kundekar-kit-", wood: "", title: `workholding kit - ${name}${count > 1 ? ` x ${count}` : ""}`, zeroNote: "",
     });
-    btn.disabled = false; btn.textContent = label;
+    if (!res) return;
     if (res.error || !res.files?.length) { toast("G-code failed: " + (res.error ?? "no output")); return; }
     files = res.files;
     gcodeCache.set(key, files);
@@ -1251,12 +1249,50 @@ let gcodeSeq = 0;
 const gcodeWaiting = new Map<number, (r: GcodeResponse) => void>();
 const gcodeCache = new Map<string, GcodeFile[]>();
 
+/** Answer every waiting request with an error and start a fresh worker next time (it crashed, or was stopped). */
+function failGcode(error: string) {
+  gcodeWorker?.terminate();
+  gcodeWorker = null;
+  for (const [id, resolve] of gcodeWaiting) resolve({ id, error });
+  gcodeWaiting.clear();
+}
+
 function runGcode(req: GcodeRequest): Promise<GcodeResponse> {
   if (!gcodeWorker) {
     gcodeWorker = new GcodeWorker();
     gcodeWorker.onmessage = (e: MessageEvent<GcodeResponse>) => { gcodeWaiting.get(e.data.id)?.(e.data); gcodeWaiting.delete(e.data.id); };
+    // a crash (often out of memory) would otherwise leave the button on "Generating…" for good
+    gcodeWorker.onerror = (e) => { e.preventDefault(); failGcode(e.message ? `the generator stopped: ${e.message}` : "the generator stopped, likely out of memory"); };
+    gcodeWorker.onmessageerror = () => failGcode("the generator's answer could not be read");
   }
   return new Promise((resolve) => { gcodeWaiting.set(req.id, resolve); gcodeWorker!.postMessage(req); });
+}
+
+/**
+ * Run a request with the button showing the time so far; clicking the button again stops it.
+ * Returns null when stopped.
+ */
+async function generateWith(btn: HTMLButtonElement, req: GcodeRequest): Promise<GcodeResponse | null> {
+  const label = btn.textContent ?? "", t0 = Date.now(), queued = gcodeWaiting.size > 0;
+  btn.dataset.busy = "1";
+  const show = () => {
+    const sec = Math.round((Date.now() - t0) / 1000);
+    btn.textContent = `${queued && sec < 2 ? "Waiting for the previous file…" : "Generating…"} ${sec} s · click to stop`;
+  };
+  show();
+  const tick = window.setInterval(show, 500);
+  const res = await runGcode(req);
+  window.clearInterval(tick);
+  delete btn.dataset.busy;
+  btn.textContent = label;
+  if (res.error === "stopped") { toast("Stopped."); return null; }
+  return res;
+}
+/** A second click on a busy button stops the generator. */
+function stopIfBusy(btn: HTMLElement | null): boolean {
+  if (!btn?.dataset.busy) return false;
+  failGcode("stopped");
+  return true;
 }
 
 async function downloadGcode(spec: string, btn: HTMLButtonElement) {
@@ -1305,10 +1341,8 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
   const key = JSON.stringify([roundCache?.of === result ? jobId : -1, op, i, wj ?? "", s, woods.map((w) => [w.uid, w.thickness]), P.name, req.fixtureTop]);
   let files = gcodeCache.get(key);
   if (!files) {
-    const label = btn.textContent;
-    btn.disabled = true; btn.textContent = "Generating…";
-    const res = await runGcode(req);
-    btn.disabled = false; btn.textContent = label;
+    const res = await generateWith(btn, req);
+    if (!res) return;
     if (res.error || !res.files) { toast("G-code failed: " + (res.error ?? "no output")); return; }
     files = res.files;
     gcodeCache.set(key, files);
@@ -1503,7 +1537,8 @@ function refreshLive() {
   if (view === "3d") render3d();
   if (P.step === "fixing") {
     const fl = fixingLive();
-    set("fxkit", fl.kit); set("fxsheet", fl.sheet); set("fxinfo", fl.info); set("fxsteps", fl.steps); set("fxwarns", fl.warns);
+    set("fxkit", fl.kit); set("fxinfo", fl.info);
+    if (!$("[data-fxset][data-busy]")) set("fxsheet", fl.sheet); // never swap out a button that is generating set("fxsteps", fl.steps); set("fxwarns", fl.warns);
   }
 
   if (work) {
@@ -2223,7 +2258,7 @@ function bindPanel() {
     const dl = t.closest<HTMLElement>("[data-dl]")?.dataset.dl;
     if (dl) { downloadRoundFile(dl); return; }
     const nc = t.closest<HTMLElement>("[data-nc]")?.dataset.nc;
-    if (nc) { downloadGcode(nc, t.closest<HTMLButtonElement>("[data-nc]")!); return; }
+    if (nc) { const b = t.closest<HTMLButtonElement>("[data-nc]")!; if (!stopIfBusy(b)) downloadGcode(nc, b); return; }
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
     if (t.closest("[data-fxnest]")) { startNest(10000); $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet)); return; }
@@ -2252,7 +2287,7 @@ function bindPanel() {
       }
       return;
     }
-    if (t.closest("[data-fxset]")) { downloadFixture("set", t.closest<HTMLButtonElement>("[data-fxset]")!); return; }
+    if (t.closest("[data-fxset]")) { const b = t.closest<HTMLButtonElement>("[data-fxset]")!; if (!stopIfBusy(b)) downloadFixture("set", b); return; }
     const fxs = t.closest<HTMLElement>("[data-fxsvg]")?.dataset.fxsvg as PartId | undefined;
     if (fxs) { downloadFixtureSvg(fxs); return; }
     const fxb = t.closest<HTMLElement>("[data-fxbolt]")?.dataset.fxbolt;
