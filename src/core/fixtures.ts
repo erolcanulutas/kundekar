@@ -21,7 +21,11 @@ export interface FixtureSettings {
   stepdown: number;
   sides: number; // side stops in the kit
   clamps: number; // offset clamps in the kit
+  clampStyle: ClampStyle;
 }
+
+/** "cam": eccentric lobe with a curved handle; "lever": straight lever with a slot and a round nose. */
+export type ClampStyle = "cam" | "lever";
 
 export const BOLTS: Record<number, { clear: number; head: number; headH: number }> = {
   5: { clear: 5.5, head: 8.5, headH: 5 },
@@ -71,16 +75,30 @@ export function boltLength(s: FixtureSettings): string {
 }
 
 /**
- * Offset clamp: an eccentric disc of radius R whose bolt hole sits e off centre,
- * with a short handle at right angles to the hole. Turning it moves the round edge between
- * R - e and R + e from the bolt, more than one grid pitch, so some hole always reaches.
+ * Cam clamp: a round lobe of radius R whose bolt hole sits e off centre, and a
+ * curved handle that tapers to a rounded tip. Turning it moves the lobe's edge
+ * between R - e and R + e from the bolt, more than one grid pitch, so some hole
+ * always reaches.
  */
 export function camDims(pitch: number) {
   const e = pitch / 2 + 1;
-  const R = Math.max(30, e + 14);
-  return { R, e, handle: 35, handleR: 11 };
+  const R = Math.max(26, e + 12);
+  const L = R * 2.4; // handle length beyond the lobe
+  // handle centre line: quadratic Bezier from inside the lobe, curving back over the hole side
+  const P0: [number, number] = [-R * 0.1, R * 0.45], P1: [number, number] = [R * 0.75, R + L * 0.45], P2: [number, number] = [-L * 0.2, R + L];
+  return { R, e, L, P0, P1, P2, root: R * 0.6, tip: 7 };
 }
-export function clampReach(pitch: number): [number, number] {
+export function camHandle(pitch: number, t: number): [number, number, number] {
+  const c = camDims(pitch), u = 1 - t;
+  return [u * u * c.P0[0] + 2 * u * t * c.P1[0] + t * t * c.P2[0], u * u * c.P0[1] + 2 * u * t * c.P1[1] + t * t * c.P2[1], c.root + (c.tip - c.root) * Math.pow(t, 0.8)];
+}
+
+/** Lever clamp: slot one grid pitch long behind a round nose. */
+export const LEVER_R = ARM / 2;
+export const leverLen = (pitch: number) => pitch + 35;
+
+export function clampReach(pitch: number, style: ClampStyle): [number, number] {
+  if (style === "lever") { const L = leverLen(pitch) + LEVER_R; return [L - pitch, L]; }
   const { R, e } = camDims(pitch);
   return [R - e, R + e];
 }
@@ -117,17 +135,37 @@ export function partDefs(s: FixtureSettings, R: number): Record<PartId, PartDef>
     bolts: sHoles,
   };
 
-  // Offset clamp: eccentric disc centred at (0,0), bolt hole at (e,0), handle along +y.
-  const cam = camDims(p);
-  const body = any([disc(0, 0, cam.R), capsule(0, cam.R - 6, 0, cam.R + cam.handle, cam.handleR)]);
-  const clamp: PartDef = {
-    id: "clamp", name: "Offset clamp",
-    x0: -cam.R, y0: -cam.R, x1: cam.R, y1: cam.R + cam.handle + cam.handleR,
-    material: (x, y) => body(x, y) && (x - cam.e) ** 2 + y * y > hc * hc,
-    counterbore: (x, y) => cb && (x - cam.e) ** 2 + y * y <= hh * hh,
-    noTab: (_x, y) => y < cam.R + 2, // the round edge presses the board: tabs on the handle only
-    bolts: [[cam.e, 0]],
-  };
+  let clamp: PartDef;
+  if (s.clampStyle === "lever") {
+    // Lever: slide it until the nose touches the board, swing it toward square to wedge, tighten.
+    const L = leverLen(p);
+    const body = capsule(0, 0, L, 0, LEVER_R);
+    const slot = capsule(0, 0, p, 0, hc), slotCb = capsule(0, 0, p, 0, hh);
+    clamp = {
+      id: "clamp", name: "Lever clamp",
+      x0: -LEVER_R, y0: -LEVER_R, x1: L + LEVER_R, y1: LEVER_R,
+      material: (x, y) => body(x, y) && !slot(x, y),
+      counterbore: (x, y) => cb && slotCb(x, y),
+      noTab: (x) => x > L - 4 || x < 0, // nose and back end stay smooth
+      bolts: [[0, 0], [p, 0]],
+    };
+  } else {
+    // Cam: lobe centred at (0,0), bolt hole at (e,0), curved handle sweeping up from the lobe.
+    const cam = camDims(p);
+    const blobs: [number, number, number][] = [];
+    for (let k = 0; k <= 160; k++) blobs.push(camHandle(p, k / 160));
+    let hx0 = Infinity, hx1 = -Infinity, hy1 = -Infinity;
+    for (const [x, y, r] of blobs) { hx0 = Math.min(hx0, x - r); hx1 = Math.max(hx1, x + r); hy1 = Math.max(hy1, y + r); }
+    const handle = (x: number, y: number) => blobs.some(([cx, cy, r]) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r);
+    clamp = {
+      id: "clamp", name: "Cam clamp",
+      x0: Math.min(-cam.R, hx0), y0: -cam.R, x1: Math.max(cam.R, hx1), y1: hy1,
+      material: (x, y) => (x * x + y * y <= cam.R * cam.R || handle(x, y)) && (x - cam.e) ** 2 + y * y > hc * hc,
+      counterbore: (x, y) => cb && (x - cam.e) ** 2 + y * y <= hh * hh,
+      noTab: (x, y) => x * x + y * y < (cam.R + 3) ** 2, // the lobe presses the board: tabs on the handle only
+      bolts: [[cam.e, 0]],
+    };
+  }
   return { corner, side, clamp };
 }
 

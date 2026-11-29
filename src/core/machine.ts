@@ -51,6 +51,7 @@ export interface MachineSettings {
   fxStepdown: number;
   fxSide: number; // how many side stops
   fxClamp: number; // how many offset clamps
+  fxClampStyle: number; // 0 = cam clamp, 1 = lever clamp with a slot
 }
 
 export type NumericSetting = { [K in keyof MachineSettings]: MachineSettings[K] extends number ? K : never }[keyof MachineSettings];
@@ -99,6 +100,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   fxStepdown: 2,
   fxSide: 2,
   fxClamp: 4,
+  fxClampStyle: 0,
 };
 
 export const SIZE_PRESETS: { label: string; widthMm: number; heightMm: number }[] = [
