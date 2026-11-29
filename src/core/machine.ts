@@ -57,6 +57,7 @@ export interface MachineSettings {
   fxPlunge: number;
   fxStepdown: number;
   fxWasher: number; // 1 = bolt pockets take a washer under the head
+  fxHold: number; // how the kit's sheet is held while it is cut: 0 = tape and CA, 1 = washers or screws at its edges
   fxHoleOff: number; // the first spoilboard hole, from the table's corner (X and Y)
   fxCorners: number; // how many corner stops
   fxCornerLen: number; // corner stop arm length
@@ -121,6 +122,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   fxPlunge: 300,
   fxStepdown: 2,
   fxWasher: 1,
+  fxHold: 0,
   fxHoleOff: 50,
   fxCorners: 1,
   fxCornerLen: 100,

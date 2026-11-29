@@ -21,6 +21,7 @@ export interface FixtureSettings {
   plunge: number;
   stepdown: number;
   washer: boolean; // pocket wide and deep enough for a washer under the head
+  border: number; // clear margin around the kit's sheet for whatever holds it down (washers, screws)
   corners: number; // corner stops in the kit
   cornerLen: number; // corner stop: arm length from the inner corner
   sides: number; // side stops in the kit
@@ -315,7 +316,7 @@ export interface Sheet { w: number; h: number; thick: number; parts: Placement[]
 
 /** Space between parts and around the sheet edge. */
 export const kitGap = (s: FixtureSettings) => s.tool + 6;
-export const kitMargin = (s: FixtureSettings) => s.tool + 5;
+export const kitMargin = (s: FixtureSettings) => Math.max(s.tool + 5, s.border ?? 0);
 
 /**
  * Lay the kit out on as few sheets as fit the machine's work area (maxW x maxH):

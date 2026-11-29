@@ -930,7 +930,7 @@ function renderRounds(): string {
 
 function fxSettings(): FixtureSettings {
   const s = P.settings;
-  return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown, washer: !!s.fxWasher,
+  return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown, washer: !!s.fxWasher, border: s.fxHold ? 25 : 0,
     corners: s.fxCorners, cornerLen: s.fxCornerLen, sides: s.fxSide, sideLen: s.fxSideLen, cams: s.fxCams, camDia: s.fxCamDia, camHandle: s.fxCamHandle, levers: s.fxLevers, leverLen: s.fxLeverLen };
 }
 
@@ -1158,7 +1158,14 @@ function renderFixing(): string {
       <dl class="readout" data-live="fxinfo"></dl>
       ${(() => { const hb = holdFor(P.base.thickness); return hb.inSet ? "" : `<p class="hint"><button class="btn small" data-fxthin="${hb.corner}">+ Add a ${fmt(hb.corner)} mm corner stop</button> lower than the ${fmt(P.base.thickness)} mm ${esc(P.base.name)}, so it stays out of the cutter's way.</p>`; })()}
       <div class="setbox"><h4>The set <span>${entries.reduce((a, e) => a + e.count, 0)} parts</span></h4>${setList}</div>
-      <div class="kitset"><h4>Cut the set</h4><div data-live="fxsheet"></div></div>
+      <div class="kitset"><h4>Cut the set</h4>
+        <div class="field"><label>Holding the sheet</label><span class="seg" role="group" aria-label="Holding the sheet">
+          <button data-fxhold="0" aria-pressed="${!s.fxHold}">Tape + CA</button><button data-fxhold="1" aria-pressed="${!!s.fxHold}">Washers or screws</button></span>
+          <span class="hint">${s.fxHold
+            ? "Bolt big washers (M6 × 30 mm) into the spoilboard holes just outside the sheet so they overlap its edge by about 10 mm, or screw through its edge into the spoilboard. The parts are laid out 25 mm in from every edge, clear of them."
+            : "Blue painter's tape on the spoilboard and on the sheet's back, a few drops of CA between, press 30 s. Nothing at the edges, so the parts can sit close to them. Lift the sheet with a putty knife afterwards."}
+            Zero X0 Y0 on the sheet's bottom-left corner and Z0 on its top.</span></div>
+        <div data-live="fxsheet"></div></div>
       <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
       <div data-live="fxwarns"></div>
     </div>
@@ -2303,6 +2310,8 @@ function bindPanel() {
       toast(`A ${thinStop} mm corner stop is in the set`);
       return;
     }
+    const fxh = t.closest<HTMLElement>("[data-fxhold]")?.dataset.fxhold;
+    if (fxh !== undefined) { P.settings.fxHold = Number(fxh); touch(false); renderPanel(); return; }
     const fxw = t.closest<HTMLElement>("[data-fxwasher]")?.dataset.fxwasher;
     if (fxw !== undefined) { P.settings.fxWasher = Number(fxw); touch(false); renderPanel(); return; }
     const fxz = t.closest<HTMLElement>("[data-fxsize]")?.dataset.fxsize;
@@ -2584,7 +2593,7 @@ function setSetting(key: NumericSetting, v: number) {
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
+    fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);

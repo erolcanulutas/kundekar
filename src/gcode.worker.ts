@@ -138,6 +138,7 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
           title: `Kundekar - ${q.title}${sheets.length > 1 ? ` - sheet ${k + 1} of ${sheets.length}` : ""}`,
           notes: [`Parts: ${list}.`, `Tool: ${mm(fx.s.tool)} mm flat end mill`,
             `Stock: a ${mm(sheet.thick)} mm sheet at least ${Math.ceil(job.sheetW)} x ${Math.ceil(job.sheetH)} mm on a sacrificial surface. Zero X0 Y0 at its bottom-left corner, Z0 on its top.`,
+            fx.s.border ? `Hold it with washers or screws within ${mm(fx.s.border)} mm of its edges: the parts stay that far in.` : "Hold it with tape and CA (nothing at the edges): the parts come close to them.",
             `Cuts 0.2 mm into the surface below. ${job.tabs} tabs per part hold the parts: cut them with a knife and sand flush.`],
           cuts: job.cuts, stockH: job.sheetH, feed: fx.s.feed, plunge: fx.s.plunge, rpm: q.rpm, safeZ: q.safeZ, approachZ: 1, flavor: q.flavor,
         });
