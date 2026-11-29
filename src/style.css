@@ -407,3 +407,8 @@ ul.setlist li:first-child { border-top: 0; }
 .s3-steps button:hover { border-color: #e9dfcd; }
 .s3-steps button[aria-current="true"] { background: #e9dfcd; color: #231c15; border-color: #e9dfcd; }
 .s3-cap { margin: 0; padding: 8px 14px 10px; background: #231c15; color: #e9dfcd; font-size: 13.5px; line-height: 1.45; min-height: 2.9em; }
+.panel .sec > h3[role="button"] { justify-content: flex-start; gap: 2px; }
+.panel .sec > h3[role="button"] > span { margin-left: auto; }
+.s3-mode { margin-left: auto; flex: none; }
+.s3-mode .seg button { color: #e9dfcd; border-color: #5a4b3c; }
+.s3-mode .seg button[aria-pressed="true"] { background: #e9dfcd; color: #231c15; }

@@ -392,7 +392,7 @@ export function figTape(step: TapeStep, boardColor: string): string {
   let g = svgOpen(f, "fig mini", `Thin board, tape: ${step}`);
   const BLUE = "#4f86c6", CA = "#e8d27a";
   const spoil = `<rect x="4" y="-22" width="112" height="16" fill="#c9b48f" stroke="${INK}" stroke-width="0.6"/>`;
-  const stop = `<rect x="4" y="-31" width="9" height="9" fill="${TURQ_S}" stroke="${TURQ}" stroke-width="0.6"/>`;
+  const stop = `<rect x="4" y="-26" width="11" height="4" fill="${TURQ_S}" stroke="${TURQ}" stroke-width="0.6"/>`; // a low corner stop, under the board's top
   const tapeLow = `<rect x="16" y="-24" width="90" height="2" fill="${BLUE}"/>`;
   const board = (y: number, tilt = 0) => `<g transform="rotate(${tilt} 16 ${-y})"><rect x="16" y="${-y - 6}" width="90" height="6" fill="${boardColor}" stroke="${INK}" stroke-width="0.6"/><rect x="16" y="${-y}" width="90" height="2" fill="${BLUE}"/></g>`;
   const dots = [26, 44, 62, 80, 96].map((x) => `<ellipse cx="${x}" cy="-25.2" rx="3" ry="1.2" fill="${CA}"/>`).join("");

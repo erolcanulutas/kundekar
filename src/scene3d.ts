@@ -37,6 +37,7 @@ export interface RoundStory {
   depth: number; // pocket depth
   zTop: number; // the base's current top below its original top (surfacing so far), mm
   surface: number; // removed by this round's surfacing
+  done: { loops: Float32Array[]; color: string }[]; // inlays from earlier rounds (base coords, y down)
   plug: { board: Board3D; loops: Float32Array[]; parts: Part3D[]; thin: boolean; at: [number, number]; depth: number } | null; // at: where the flipped plug board's corner lands on the base (base coords, y down)
   mill: boolean;
   vAngle: number;
@@ -439,7 +440,13 @@ export function createViewer(host: HTMLElement): Viewer {
     const inlay = pl ? flatShape(pocketPlan, pl.board.color, topNow - s.surface + 0.06, stride) : null;
     base.add(pocketFill);
     if (inlay) base.add(inlay);
-    const clearTrack = pathTrack(pocketPlan, topNow + 0.1, "#6b5a48");
+    // earlier rounds' inlays, already flush with today's top
+    for (const d of s.done) {
+      const dp = toPlan(d.loops, b.h);
+      base.add(flatShape(dp, d.color, topNow + 0.03, simplifyStride(dp, 3000)));
+    }
+    const clearTrack = pathTrack(pocketPlan, topNow + 0.1, "#f1e9da");
+    (pocketFill.material as THREE.MeshStandardMaterial).transparent = true;
     const vTrack = pathTrack(pocketPlan, topNow + 0.12, "#e8d27a");
     base.add(clearTrack.line, vTrack.line);
     const mill = spindle("end"), vbit = spindle("v"), surf = spindle("surf");
@@ -472,7 +479,7 @@ export function createViewer(host: HTMLElement): Viewer {
 
     reset = () => {
       base.visible = true; base.position.set(70, 60, -70);
-      pocketFill.visible = false; if (inlay) inlay.visible = false;
+      pocketFill.visible = false; (pocketFill.material as THREE.MeshStandardMaterial).opacity = 1; if (inlay) inlay.visible = false;
       clearTrack.at(0); vTrack.at(0); clearTrack.line.visible = vTrack.line.visible = false;
       park(mill); park(vbit); park(surf);
       hold.g.visible = true;
@@ -502,11 +509,18 @@ export function createViewer(host: HTMLElement): Viewer {
     ];
     if (s.mill && !clearTrack.empty) steps.push({
       title: "Clear", caption: "End mill: clears the wide floors of the pocket.", dur: 4,
-      run: (p) => { cutWith(mill, clearTrack, topNow, s.depth, p); pocketFill.visible = p > 0.5; },
+      run: (p) => {
+        cutWith(mill, clearTrack, topNow, s.depth, p);
+        // the pocket darkens as the floor is cleared, so the work builds up instead of appearing at the end
+        pocketFill.visible = p > 0.05; (pocketFill.material as THREE.MeshStandardMaterial).opacity = 0.25 + 0.6 * seg(p, 0.1, 0.92);
+      },
     });
     steps.push({
       title: "V-carve", caption: `${s.vAngle}° V-bit: cuts the pocket walls. Re-touch Z after changing the bit.`, dur: 4.5,
-      run: (p) => { mill.visible = false; cutWith(vbit, vTrack, topNow, s.depth * 0.4, p); pocketFill.visible = true; },
+      run: (p) => {
+        mill.visible = false; cutWith(vbit, vTrack, topNow, s.depth * 0.4, p);
+        pocketFill.visible = true; (pocketFill.material as THREE.MeshStandardMaterial).opacity = (s.mill ? 0.85 : 0.25) + (s.mill ? 0.15 : 0.75) * seg(p, 0.1, 0.92);
+      },
     });
     if (pl) {
       const o = new THREE.Vector3(0, 0, 0);

@@ -897,6 +897,8 @@ function kitEntries(): KitEntry[] {
     const f = fxSettings();
     P.kit = ([["corner", f.corners], ["side", f.sides], ["cam", f.cams], ["lever", f.levers]] as [PartId, number][])
       .filter(([, n]) => n > 0).map(([id, count]) => ({ uid: newUid(), id, size: sizeOf(id, f), count }));
+    const tw = thinWood();
+    if (tw) P.kit.push({ uid: newUid(), id: "corner", size: { ...sizeOf("corner", f), thick: lowStop(tw.thickness) }, count: 1 });
   }
   return P.kit;
 }
@@ -1040,7 +1042,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
         + (items.some((x) => x.id === "cam") ? " Cam clamp: turn it by the handle until the round lobe presses the board, then tighten the bolt." : "")
         + (items.some((x) => x.id === "lever") ? " Lever clamp: slide it until the nose touches the board, swing it toward square so it presses, then tighten." : "")),
       fig(figZero("end", "Z = 0", "X0 Y0 on the corner", P.base.color), "Zero X and Y on the stop's inner corner, which is the board's corner. Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
-      fig(figSetup({ ...base, stage: 4 }, f, items), "Plug boards go in the same corner the same way, so their files line up too."),
+      fig(figSetup({ ...base, stage: 4 }, f, items), "Every round the base goes back into this corner the same way, so the files line up. Plug boards don't need the corner: they are taped down anywhere (section 3)."),
     ].join(""),
     warns: warns.length ? `<ul class="warns">${warns.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "",
   };
@@ -1093,13 +1095,15 @@ function renderFixing(): string {
     </div>
     <div class="sec"><h3>2 · Set up the base board <span>drawn to scale</span></h3>
       <ol class="figs big" data-live="fxsteps"></ol>
+    </div>
       ${(() => {
         const thin = [P.base, ...P.tones].filter((w) => w.thickness < THIN_MM);
         const c = thin[0]?.color ?? P.tones[0]?.color ?? P.base.color;
         const minT = thin.length ? Math.min(...thin.map((w) => w.thickness)) : 4;
         const low = Math.max(2, Math.floor(minT - 1));
         const hasLow = kitItems(fxSettings()).some((x) => x.id === "corner" && x.s.thick <= minT - 1);
-        return `<div class="tip"><h4>Thin boards${thin.length ? `: ${thin.map((w) => `${esc(w.name)} ${fmt(w.thickness)} mm`).join(", ")}` : ` (under ${THIN_MM} mm)`}</h4>
+        return `<div class="sec"><h3>3 · Thin boards <span>${thin.length ? thin.map((w) => `${esc(w.name)} ${fmt(w.thickness)} mm`).join(", ") : `under ${THIN_MM} mm`}</span></h3>
+          <p class="hint"><button class="btn small" data-s3thin>▶ Show it in 3D</button></p>
           <p>Under ${THIN_MM} mm, a board bows when clamps press its edges and the cut goes uneven, and the cutters run past its edges low enough to hit a full-height corner stop. So for thin boards:</p>
           <ol class="figs">
             ${fig(figTape("spoil", c), "Rub blue painter's tape onto the spoilboard where the board goes, tight against the corner stop.")}
@@ -1111,8 +1115,7 @@ function renderFixing(): string {
           </ol>
           <p><b>Plug boards always go on tape</b>, whatever their thickness, anywhere on the spoilboard and away from the stops: the pass that clears around the plug runs right to the board's edges, and where the plug sits on its board doesn't matter.</p>
           <p><b>A low corner stop</b> helps with thin base boards: ${low} mm sheet or less, so it stays under the board's top and out of the cutter's way. Its bolt heads stand proud, so keep the bit away from them.${hasLow ? " The set already has one." : ` <button class="btn small" data-fxthin="${low}">+ Add a ${low} mm corner stop to the set</button>`}</p></div>`;
-      })()}
-    </div>`;
+      })()}`;
 }
 
 function downloadFixtureSvg(id: PartId) {
@@ -1287,11 +1290,22 @@ let viewer: Viewer | null = null;
 let scene3d: typeof import("./scene3d") | null = null;
 let storyKey = "";
 let s3Steps: StepInfo[] = [];
+let fix3d: "base" | "thin" = "base"; // which board the Fixing step shows in 3D
+
+/** The thinnest board under THIN_MM, if any. */
+const thinWood = () => [P.base, ...P.tones].filter((w) => w.thickness < THIN_MM).sort((a, b) => a.thickness - b.thickness)[0];
+/** Corner stop height for a thin board when the set has none low enough. */
+const lowStop = (T: number) => Math.max(2, Math.floor(T - 1));
 
 /** The kit around a W x H x T board, as the set-up drawing places it (thin boards: the low corner stop, no clamps). */
 function parts3d(W: number, H: number, T: number): Part3D[] {
-  const f = fxSettings(), hold = holdFor(T);
-  const items = [...kitItems(f)].sort((a, b) => Number(b.id === "corner" && b.s.thick === hold.corner) - Number(a.id === "corner" && a.s.thick === hold.corner));
+  const f = fxSettings();
+  const base = kitItems(f);
+  // a thin board gets a low corner stop: the set's, or the one the Thin boards section recommends
+  if (T < THIN_MM && !base.some((x) => x.id === "corner" && x.s.thick <= T - 1)) base.unshift({ id: "corner", count: 1, s: { ...f, thick: lowStop(T) } });
+  const hold = { corner: Math.max(...base.filter((x) => x.id === "corner" && x.s.thick <= T - 1).map((x) => x.s.thick), -Infinity) };
+  if (!Number.isFinite(hold.corner)) hold.corner = holdFor(T).corner;
+  const items = [...base].sort((a, b) => Number(b.id === "corner" && b.s.thick === hold.corner) - Number(a.id === "corner" && a.s.thick === hold.corner));
   return setupLayout(W, H, f, items).parts.map((pl) => ({
     id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts,
     pivot: pl.id === "cam" ? pl.bolts[0] : undefined,
@@ -1310,6 +1324,11 @@ function buildStory(): { story: Story; key: string } {
       base: { w: work.wMm, h: work.hMm, t: T, color: P.base.color },
       baseParts: parts3d(work.wMm, work.hMm, T), baseThin: T < THIN_MM,
       pocket: r.pocket, depth: s.pocketDepth, zTop: i * s.surfacePerRound, surface: s.surfacePerRound,
+      done: plan.shapes.slice(0, i).flatMap((rj) => rj.plugs.map((q) => ({
+        color: woods[q.wood].color,
+        // un-mirror the plug back onto the base: x = at.x + w - x', y = at.y + y'
+        loops: q.loops.map((l) => { const o = new Float32Array(l.length); for (let k = 0; k < l.length; k += 2) { o[k] = q.at[0] + q.w - l[k]; o[k + 1] = q.at[1] + l[k + 1]; } return o; }),
+      }))),
       plug: p ? {
         board: { w: p.w, h: p.h, t: woods[p.wood].thickness, color: woods[p.wood].color }, loops: p.loops,
         parts: [], thin: true, at: p.at, depth: s.pocketDepth + s.glueGap,
@@ -1317,10 +1336,12 @@ function buildStory(): { story: Story; key: string } {
     };
     return { story, key: `r:${i}:${jobId}:${kitKey}:${JSON.stringify(s)}` };
   }
-  const W = work?.wMm ?? s.widthMm, H = work?.hMm ?? s.heightMm, T = P.base.thickness;
+  const W = work?.wMm ?? s.widthMm, H = work?.hMm ?? s.heightMm;
+  const tw = fix3d === "thin" ? thinWood() ?? { thickness: 4, color: P.tones[0]?.color ?? P.base.color } : P.base;
+  const T = tw.thickness;
   return {
-    story: { kind: "fixing", pitch: f.pitch, board: { w: W, h: H, t: T, color: P.base.color }, parts: parts3d(W, H, T), thin: T < THIN_MM },
-    key: `f:${W}:${H}:${T}:${P.base.color}:${kitKey}`,
+    story: { kind: "fixing", pitch: f.pitch, board: { w: W, h: H, t: T, color: tw.color }, parts: parts3d(W, H, T), thin: T < THIN_MM },
+    key: `f:${fix3d}:${W}:${H}:${T}:${tw.color}:${kitKey}`,
   };
 }
 
@@ -1330,7 +1351,7 @@ async function render3d() {
   if (!scroll.querySelector(".s3")) {
     viewer?.dispose(); viewer = null; storyKey = "";
     scroll.innerHTML = `<div class="s3"><div class="s3-view"><p class="s3-load busy">Loading the 3D view</p></div>
-      <div class="s3-bar"><button class="btn small primary" data-s3="play">▶ Play</button><ol class="s3-steps"></ol></div>
+      <div class="s3-bar"><button class="btn small primary" data-s3="play">▶ Play</button><ol class="s3-steps"></ol><span class="s3-mode"></span></div>
       <p class="s3-cap"></p></div>`;
   }
   scene3d ??= await import("./scene3d");
@@ -1354,6 +1375,9 @@ function updateS3Bar() {
   if (ol) ol.innerHTML = s3Steps.map((st, j) => `<li><button data-s3="${j}" aria-current="${j === k}">${j + 1} · ${esc(st.title)}</button></li>`).join("");
   const pb = $('[data-s3="play"]');
   if (pb) pb.textContent = viewer.playing() ? "❚❚ Pause" : "▶ Play";
+  const mode = $(".s3-mode");
+  if (mode) mode.innerHTML = P.step === "fixing"
+    ? `<span class="seg" role="group" aria-label="Board"><button data-s3mode="base" aria-pressed="${fix3d === "base"}">Base board</button><button data-s3mode="thin" aria-pressed="${fix3d === "thin"}">Thin board</button></span>` : "";
   const cap = $(".s3-cap");
   if (cap) cap.textContent = s3Steps[k] ? `${k + 1}. ${s3Steps[k].caption}` : "";
 }
@@ -2052,6 +2076,8 @@ function bindShell() {
     const t = e.target as HTMLElement;
     const v = t.closest<HTMLElement>("[data-view]")?.dataset.view as View | undefined;
     if (v) { view = v; renderStage(); }
+    const s3m = t.closest<HTMLElement>("[data-s3mode]")?.dataset.s3mode as "base" | "thin" | undefined;
+    if (s3m) { fix3d = s3m; render3d(); return; }
     const s3 = t.closest<HTMLElement>("[data-s3]")?.dataset.s3;
     if (s3 && viewer) {
       if (s3 === "play") { if (viewer.playing()) viewer.pause(); else viewer.play(); }
@@ -2149,6 +2175,7 @@ function bindPanel() {
       for (const [key, v] of Object.entries(SIZES[id][k])) { const mk = FX_KEYS[key as keyof FixtureSettings]; if (mk) P.settings[mk] = v as number; }
       touch(false); renderPanel(); return;
     }
+    if (t.closest("[data-s3thin]")) { fix3d = "thin"; view = "3d"; renderStageShell(); setTimeout(() => viewer?.goto(0, true), 400); return; }
     const figb = t.closest<HTMLElement>("[data-fig]");
     if (figb) { openFigure(figb); return; }
     const mt = t.closest<HTMLElement>("[data-masktool]")?.dataset.masktool as "keep" | "cut" | undefined;
