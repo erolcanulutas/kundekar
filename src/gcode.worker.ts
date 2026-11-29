@@ -5,7 +5,7 @@ import { packKit, sheetToolpaths, type FixtureSettings, type KitItem, type Sheet
 import { plugToolpaths, pocketToolpaths, surfacingToolpaths, type MillParams, type VParams } from "./core/toolpaths";
 
 /** hit: how far (mm) the cutter reaches past the stock's edge while below the fixtures' top; 0 = clear. */
-export interface GcodeFile { name: string; text: string; seconds: number; hit?: number }
+export interface GcodeFile { name: string; text: string; seconds: number; hit?: number; strip?: number } // strip: how far the cutter came down along the stop's edges
 
 export interface GcodeRequest {
   id: number;
@@ -37,6 +37,7 @@ export interface GcodeRequest {
   title: string;
   zeroNote: string;
   fixtureTop?: number; // Z (in this file's frame) of the top of the corner stop and clamps around the stock
+  stopEdges?: boolean; // plug board in a low corner stop: along its left and bottom edges stay above the stop
   workOffset?: { x: number; y: number };
 }
 
@@ -66,8 +67,31 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       });
       return hit > 0.05 ? hit : 0;
     };
-    const add = (name: string, tool: string, cuts: Cuts, feed: number, plunge: number, approachZ: number, radius: (z: number) => number) => {
-      if (!cuts.length) return;
+    // Along the stop's two edges (left, and bottom = board y near stockH) the cutter may not go below the stop's top.
+    // Paths become open with a Z per point, raised where the cutter would reach past those edges.
+    const keepAbove = (cuts: Cuts, radius: (z: number) => number): { cuts: Cuts; strip?: number } => {
+      if (!q.stopEdges || q.fixtureTop === undefined) return { cuts };
+      const top = q.fixtureTop + 0.2;
+      let lowest = Infinity, touched = false;
+      const out = cuts.map((c) => {
+        const paths: number[][] = [], zs: number[][] = [];
+        c.paths.forEach((p, pi) => {
+          const pz = c.zs?.[pi], pts = c.closed ? [...p, p[0], p[1]] : p, z: number[] = [];
+          for (let k = 0; k < pts.length; k += 2) {
+            let zk = pz ? pz[Math.min(pz.length - 1, k / 2)] : c.z;
+            const r = radius(zk);
+            if ((pts[k] - r < 0 || pts[k + 1] + r > q.stockH) && zk < top) { zk = top; touched = true; lowest = Math.min(lowest, -zk); }
+            z.push(zk);
+          }
+          paths.push(pts); zs.push(z);
+        });
+        return { z: c.z, paths, closed: false, zs } as Cuts[number];
+      });
+      return { cuts: out, strip: touched ? lowest : undefined };
+    };
+    const add = (name: string, tool: string, cuts0: Cuts, feed: number, plunge: number, approachZ: number, radius: (z: number) => number) => {
+      if (!cuts0.length) return;
+      const { cuts, strip } = keepAbove(cuts0, radius);
       const out = writeGcode({
         title: `Kundekar - ${q.title}`,
         notes: [`Tool: ${tool}`, q.zeroNote],
@@ -75,7 +99,8 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       });
       const lines = out.text.split("\n");
       lines.splice(1, 0, `(Estimated time about ${Math.max(1, Math.round(out.seconds / 60))} min)`);
-      files.push({ name: `${q.prefix}${name}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds, hit: edgeHit(cuts, radius) });
+      if (strip !== undefined) lines.splice(2, 0, `(Along the corner stop's two edges the cutter goes ${Math.round(strip * 10) / 10} mm down at most, staying above the stop.)`);
+      files.push({ name: `${q.prefix}${name}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds, hit: q.stopEdges ? 0 : edgeHit(cuts, radius), strip });
     };
     const tan = Math.tan((q.v.angle / 2) * Math.PI / 180);
     const vR = (zTop: number) => (z: number) => Math.max(0, zTop - z) * tan;

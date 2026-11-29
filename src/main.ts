@@ -855,7 +855,9 @@ function renderRounds(): string {
         `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
            <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>
            <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>${howto(pk, [
-             [figTape(w.thickness < THIN_MM ? "press" : "carpet", w.color), `Tape the ${esc(w.name)} board down anywhere on the spoilboard: blue tape and CA, or carpet tape (step 6, Thin boards). No corner stop or clamps at its edges: the clearing pass runs right to them. Where the plug sits doesn't matter, it finds its own way into the pocket.`],
+             w.thickness < THIN_MM
+               ? [figTape("press", w.color), `Tape the ${fmt(w.thickness)} mm ${esc(w.name)} board into the ${fmt(plugStop(w.thickness).thick)} mm corner stop: blue tape and CA (step 6, Thin boards), no clamps. Along the stop's two edges the cutter stays above the stop and leaves a thin strip, low enough to clear the base when you glue.${plugStop(w.thickness).inSet ? "" : ` The set has no corner stop this low yet: add a ${fmt(plugStop(w.thickness).thick)} mm one in step 6.`}`]
+               : [figTape("carpet", w.color), `Tape the ${esc(w.name)} board down anywhere on the spoilboard, carpet tape or blue tape and CA. No corner stop or clamps at its edges: the clearing pass runs right to them. Where the plug sits doesn't matter, it finds its own way into the pocket.`],
              ...(s.millOn ? [[figZero("end", "Z = 0", "X0 Y0 on its corner", w.color), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the plug board's own bottom-left corner, Z on its top. Run the clear file.`] as [string, string]] : []),
              [figZero("v", "Z = 0", s.millOn ? null : "X0 Y0 on its corner", w.color), `${s.vAngle}° V-bit${s.millOn ? ": keep X/Y, touch the top again, Z = 0" : ": zero X/Y on the plug board's corner, Z on its top"}. Run the V-carve file.`],
              [figThumb(p.loops, p.w, p.h, "#b9a98d", w.color), "The plug stands up, already mirrored."],
@@ -1150,8 +1152,8 @@ function renderFixing(): string {
         const thin = [P.base, ...P.tones].filter((w) => w.thickness < THIN_MM);
         const c = thin[0]?.color ?? P.tones[0]?.color ?? P.base.color;
         const minT = thin.length ? Math.min(...thin.map((w) => w.thickness)) : 4;
-        const low = Math.max(2, Math.floor(minT - 1));
-        const hasLow = kitItems(fxSettings()).some((x) => x.id === "corner" && x.s.thick <= minT - 1);
+        const low = lowStop(minT); // low enough for plug boards too
+        const hasLow = kitItems(fxSettings()).some((x) => x.id === "corner" && x.s.thick <= low + 1e-6);
         return `<div class="sec"><h3>3 · Thin boards <span>${thin.length ? thin.map((w) => `${esc(w.name)} ${fmt(w.thickness)} mm`).join(", ") : `under ${THIN_MM} mm`}</span></h3>
           <p class="hint"><button class="btn small" data-s3thin>▶ Show it in 3D</button></p>
           <p>Under ${THIN_MM} mm, a board bows when clamps press its edges and the cut goes uneven, and the cutters run past its edges low enough to hit a full-height corner stop. So for thin boards:</p>
@@ -1163,8 +1165,8 @@ function renderFixing(): string {
             ${fig(figTape("lift", c), "When the files are done, slide a putty knife under the board, lift, and peel both tapes off.")}
             ${fig(figTape("carpet", c), "Or use double-sided carpet tape instead: strips under the whole board, press hard. Quicker, a little less rigid.")}
           </ol>
-          <p><b>Plug boards always go on tape</b>, whatever their thickness, anywhere on the spoilboard and away from the stops: the pass that clears around the plug runs right to the board's edges, and where the plug sits on its board doesn't matter.</p>
-          <p><b>A low corner stop</b> helps with thin base boards: ${low} mm sheet or less, so it stays under the board's top and out of the cutter's way. Its bolt heads stand proud, so keep the bit away from them.${hasLow ? " The set already has one." : ` <button class="btn small" data-fxthin="${low}">+ Add a ${low} mm corner stop to the set</button>`}</p></div>`;
+          <p><b>Thin plug boards</b> are taped into the low corner stop too. The pass that clears around the plug runs to the board's edges; along the stop's two edges it stays above the stop and leaves a thin strip, which still has to clear the base when the plug is glued. That is why the stop must be at most ${low} mm here: board thickness, less the plug's start depth (${fmt(P.settings.pocketDepth - P.settings.glueGap)} mm), less 0.4 mm. Plug boards from thicker stock are taped down anywhere, away from stops and clamps.</p>
+          <p><b>The low corner stop</b>: ${low} mm sheet or less, for thin plug boards and thin base boards alike. Its bolt heads stand proud, so keep the bit away from them.${hasLow ? " The set already has one." : ` <button class="btn small" data-fxthin="${low}">+ Add a ${low} mm corner stop to the set</button>`}</p></div>`;
       })()}`;
 }
 
@@ -1269,10 +1271,11 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
       : op === "plug" ? `${P.name} - round ${i + 1} - ${woods[plug!.wood].name} plug, mirrored`
       : `${P.name} - round ${i + 1} - surfacing`,
     zeroNote: plug
-      ? `Stock: a ${woods[plug.wood].name} board at least ${fmt(plug.w, 0)} x ${fmt(plug.h, 0)} mm and ${fmt(woods[plug.wood].thickness)} mm thick, taped down anywhere, no stops or clamps at its edges (the clearing runs to them). Zero X0 Y0 on its bottom-left corner, Z0 on its top. The shapes are already mirrored.`
+      ? `Stock: a ${woods[plug.wood].name} board at least ${fmt(plug.w, 0)} x ${fmt(plug.h, 0)} mm and ${fmt(woods[plug.wood].thickness)} mm thick, ${woods[plug.wood].thickness < THIN_MM ? `taped into the ${fmt(plugStop(woods[plug.wood].thickness).thick)} mm corner stop` : "taped down anywhere, no stops or clamps at its edges (the clearing runs to them)"}. Zero X0 Y0 on its bottom-left corner, Z0 on its top. The shapes are already mirrored.`
       : baseZero,
     // the top of whatever holds this board, in this file's Z (Z0 = the plug board's top, or the base's original top)
-    fixtureTop: plug ? undefined : holdFor(P.base.thickness).h - P.base.thickness,
+    fixtureTop: plug ? (woods[plug.wood].thickness < THIN_MM ? plugStop(woods[plug.wood].thickness).thick - woods[plug.wood].thickness : undefined) : holdFor(P.base.thickness).h - P.base.thickness,
+    stopEdges: !!plug && woods[plug.wood].thickness < THIN_MM, // keep the cutter above the corner stop along its two edges
     workOffset: s.zeroMode && !plug ? machineZero() : undefined,
   };
   const key = JSON.stringify([roundCache?.of === result ? jobId : -1, op, i, wj ?? "", s, woods.map((w) => [w.uid, w.thickness]), P.name, req.fixtureTop]);
@@ -1294,7 +1297,9 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
     return;
   }
   download(new Blob([want.text], { type: "text/plain" }), want.name);
-  if (want.hit) {
+  if (want.strip !== undefined && want.strip < S + 0.2) {
+    toast(`⚠ ${want.name}: along the corner stop the cutter can only go ${fmt(want.strip, 1)} mm down, but that strip must clear the base by more than ${fmt(S, 1)} mm when the plug is glued. Use a lower corner stop (${fmt(lowStop(woods[plug!.wood].thickness))} mm), or tape the board anywhere without one.`);
+  } else if (want.hit) {
     const hold = plug ? holdFor(woods[plug.wood].thickness) : holdFor(P.base.thickness);
     toast(`⚠ ${want.name}: the cutter goes ${fmt(want.hit, 1)} mm past the board's edge lower than the top of the ${hold.taped ? "corner stop" : "corner stop and clamps"} (${fmt(hold.h)} mm high): it would cut into them. Use lower parts (step 6) or keep them clear of that edge.`);
   } else {
@@ -1345,7 +1350,21 @@ let fix3d: "base" | "thin" = "base"; // which board the Fixing step shows in 3D
 /** The thinnest board under THIN_MM, if any. */
 const thinWood = () => [P.base, ...P.tones].filter((w) => w.thickness < THIN_MM).sort((a, b) => a.thickness - b.thickness)[0];
 /** Corner stop height for a thin board when the set has none low enough. */
-const lowStop = (T: number) => Math.max(2, Math.floor(T - 1));
+/**
+ * Corner stop height for a thin board: 1 mm under its top, and for plug boards low enough that the
+ * strip the cutter leaves above it along the stop's two edges clears the base when the plug is glued
+ * in (that strip must come down by more than the plug's start depth).
+ */
+const lowStop = (T: number) => {
+  const S = P.settings.pocketDepth - P.settings.glueGap;
+  return Math.max(1, Math.min(Math.floor(T - 1), Math.floor((T - S - 0.4) * 2) / 2));
+};
+/** Plug boards (thin ones) sit in a low corner stop, taped: the set's if one is low enough, else the recommended height. */
+function plugStop(T: number): { thick: number; inSet: boolean } {
+  const f = fxSettings(), lim = lowStop(T);
+  const fit = kitItems(f).filter((x) => x.id === "corner" && x.s.thick <= lim + 1e-6).map((x) => x.s.thick);
+  return fit.length ? { thick: Math.max(...fit), inSet: true } : { thick: lim, inSet: false };
+}
 
 /** The kit around a W x H x T board, as the set-up drawing places it (thin boards: the low corner stop, no clamps). */
 function parts3d(W: number, H: number, T: number): Part3D[] {
@@ -1377,7 +1396,8 @@ function buildStory(): { story: Story; key: string } {
       }))),
       plug: p ? {
         board: { w: p.w, h: p.h, t: woods[p.wood].thickness, color: woods[p.wood].color }, loops: p.loops,
-        parts: [], thin: true, at: p.at, depth: s.pocketDepth + s.glueGap,
+        parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }]).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts })); })() : [],
+        thin: true, at: p.at, depth: s.pocketDepth + s.glueGap,
       } : null,
     };
     return { story, key: `r:${i}:${jobId}:${kitKey}:${JSON.stringify(s)}` };

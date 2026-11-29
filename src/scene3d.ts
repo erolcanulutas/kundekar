@@ -530,7 +530,7 @@ export function createViewer(host: HTMLElement): Viewer {
     if (pl) {
       const o = new THREE.Vector3(0, 0, 0);
       steps.push({
-        title: "Plug", caption: "Tape the plug board down anywhere, zero on its own corner; the plug files cut the plug, mirrored. The clearing runs to its edges, so no stops or clamps there.", dur: 5,
+        title: "Plug", caption: pl.parts.length ? "Tape the thin plug board into the low corner stop, zero on its corner; the plug files cut the plug, mirrored. Along the stop the cutter stays above it." : "Tape the plug board down anywhere, zero on its own corner; the plug files cut the plug, mirrored. The clearing runs to its edges, so no stops or clamps there.", dur: 5,
         run: (p) => {
           vbit.visible = false;
           const a = seg(p, 0, 0.2);
