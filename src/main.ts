@@ -20,6 +20,7 @@ import NestWorker from "./nest.worker?worker";
 import type { NestRequest, NestResponse } from "./nest.worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
+import type { Tone } from "./core/simplify";
 import type { Part3D, StepInfo, Story, Viewer } from "./scene3d";
 import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
 import { figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
@@ -49,6 +50,8 @@ let sentKey = ""; // base key of the image the worker last received
 let maskBitmap: ImageBitmap | null = null;
 let maskOf: Blob | null = null;
 let aiStatus = "";
+let imgTones: Tone[] = []; // image tones mode: the colours the worker found...
+let imgToneWood: number[] = []; // ...and the wood each became
 
 type Tool = "fill" | "merge" | "brush" | "lasso";
 let tool: Tool = "fill";
@@ -219,7 +222,7 @@ async function loadProject(p: Project) {
     P.settings.minLineMm = Math.round(derive(P.settings, P.base, P.tones).minFeatureFine * old.simplify * 10) / 10;
   }
   // The "match by" slider became a two-way choice: snap old in-between values.
-  P.settings.colorWeight = P.settings.colorWeight >= 0.5 ? 1 : 0;
+  P.settings.colorWeight = P.settings.colorWeight >= 1.5 ? 2 : P.settings.colorWeight >= 0.5 ? 1 : 0;
   P.edits ??= [];
   P.mask ??= null;
   P.maskOn ??= false;
@@ -313,7 +316,8 @@ function runJob() {
   const d = derive(P.settings, P.base, P.tones);
   const woods = allWoods();
   // Everything except the hand edits: if unchanged, the worker reuses its regions.
-  const baseKey = JSON.stringify([workVersion, P.settings, woods.map((w) => [w.uid, w.color]), d.minFeature]);
+  const toneChoices = (P.toneChoices ?? []).map((c) => ({ lab: c.lab, wood: woods.findIndex((w) => w.uid === c.uid) })).filter((c) => c.wood >= 0);
+  const baseKey = JSON.stringify([workVersion, P.settings, woods.map((w) => [w.uid, w.color]), d.minFeature, P.settings.colorWeight >= 2 ? toneChoices : 0]);
   const req: JobRequest = {
     id: ++jobId,
     baseKey,
@@ -328,6 +332,9 @@ function runJob() {
     colorWeight: P.settings.colorWeight,
     smoothing: P.settings.smoothing,
     sourcePx: work.sourcePx,
+    maxTones: P.settings.toneCount,
+    imageKey: workVersion,
+    toneChoices,
   };
   sentKey = baseKey;
   worker.postMessage(req, req.rgba ? [req.rgba.buffer] : []);
@@ -361,6 +368,9 @@ worker.onmessage = (e: MessageEvent<JobResponse>) => {
     toast("Processing failed: " + r.error);
   } else if (r.id === jobId && work && r.result && r.flat && r.inlay && r.outlines && r.flat.length === work.w * work.h * 4 && r.result.stats.length === allWoods().length) {
     const firstResult = !result;
+    const tonesChanged = JSON.stringify([r.tones, r.toneWood]) !== JSON.stringify([imgTones, imgToneWood]);
+    imgTones = r.tones ?? []; imgToneWood = r.toneWood ?? [];
+    if (tonesChanged && P.step === "simplify" && P.settings.colorWeight >= 2) setTimeout(renderPanel, 0);
     result = {
       res: r.result,
       outlines: r.outlines,
@@ -651,6 +661,28 @@ function renderMachine(): string {
     <div class="sec" data-live="warns"></div>`;
 }
 
+/** Image tones: each colour found in the picture, and the wood it becomes (a select per tone). */
+function toneList(): string {
+  const woods = allWoods();
+  const rows = imgTones.map((t, i) => {
+    const pinned = (P.toneChoices ?? []).some((c) => (c.lab[0] - t.lab[0]) ** 2 + 2 * ((c.lab[1] - t.lab[1]) ** 2 + (c.lab[2] - t.lab[2]) ** 2) < 144);
+    const opts = woods.map((w, j) => `<option value="${w.uid}" ${imgToneWood[i] === j ? "selected" : ""}>${esc(w.name)}${j === 0 ? " (base)" : ""}</option>`).join("");
+    const wc = woods[imgToneWood[i]]?.color ?? "transparent";
+    return `<li><span class="tone-sw" style="background:${t.hex}" title="${t.hex}"></span><span class="tone-arrow">→</span>
+      <span class="tone-sw wood" style="background:${wc}"></span>
+      <select data-tone="${i}" aria-label="Wood for this colour">${opts}</select>
+      <span class="tone-n mono">${t.share < 0.01 ? "<1" : Math.round(t.share * 100)}%${pinned ? " ·" : ""}</span></li>`;
+  }).join("");
+  return `<div class="field tones"><label>Colours in the image</label>
+      ${imgTones.length ? `<ul class="tonelist">${rows}</ul>` : `<p class="muted busy">Finding the colours</p>`}
+      <span class="hint">Pick the wood for each colour. A dot after the share marks your own choice. Two colours can share a wood.
+        ${(P.toneChoices ?? []).length ? `<button class="btn small ghost" data-act="toneReset">Back to automatic</button>` : ""}</span></div>
+    <div class="field range"><label for="r-tones">Look for up to</label><output class="mono">${s0().toneCount} colours</output>
+      <input id="r-tones" type="range" min="2" max="14" step="1" value="${s0().toneCount}" data-set="toneCount" />
+      <span class="hint">More finds smaller or subtler colours; similar ones are merged anyway.</span></div>`;
+}
+const s0 = () => P.settings;
+
 function renderSimplify(): string {
   const s = P.settings;
   return `${head(4, "Simplify", "The image is reduced to your woods. Lines that are too thin and areas that are too small are merged into the woods around them.")}
@@ -663,10 +695,12 @@ function renderSimplify(): string {
         <span class="hint">Dots and islands smaller than this are filled by the wood around them.</span></div>
       <div class="field"><label>Match by</label>
         <span class="seg" role="group" aria-label="Match by">
-          <button data-match="0" aria-pressed="${s.colorWeight < 0.5}">Light &amp; dark</button><button data-match="1" aria-pressed="${s.colorWeight >= 0.5}">Color</button></span>
+          <button data-match="0" aria-pressed="${s.colorWeight < 0.5}">Light &amp; dark</button><button data-match="1" aria-pressed="${s.colorWeight >= 0.5 && s.colorWeight < 1.5}">Color</button><button data-match="2" aria-pressed="${s.colorWeight >= 1.5}">Image tones</button></span>
         <span class="hint">${s.colorWeight < 0.5
           ? "For photos and portraits: dark parts get the dark woods, light parts the light woods. Every wood gets its own band of lightness."
-          : "For colourful drawings: each area gets the wood closest in colour. Woods with no matching colour in the image stay unused."}</span></div>
+          : s.colorWeight < 1.5 ? "For colourful drawings: each area gets the wood closest in colour. Woods with no matching colour in the image stay unused."
+          : "For drawings with a few flat colours: the image's own colours are found first, even small or pale ones like cheeks, and you pick the wood for each."}</span></div>
+      ${s.colorWeight >= 1.5 ? toneList() : ""}
       <div class="field range"><label for="r-smooth">Edge smoothing</label><output class="mono" data-live="smoothOut"></output>
         <input id="r-smooth" type="range" min="0" max="1" step="0.05" value="${s.smoothing}" data-set="smoothing" />
         <span class="hint">Rounds off jagged, pixel-stepped borders. Higher also softens sharp corners.</span></div>
@@ -2241,6 +2275,7 @@ function bindPanel() {
       return;
     }
     if (act === "removeBg") { runRemoveBackground(); return; }
+    if (act === "toneReset") { P.toneChoices = []; touch(true); renderPanel(); return; }
     if (act === "dropMask") {
       P.mask = null; P.maskOn = false;
       prepareImage().then(() => sizeChanged(true));
@@ -2291,6 +2326,15 @@ function bindPanel() {
     const t = e.target as HTMLInputElement;
     // kit numbers: redraw the panel once the value is committed (size buttons)
     if (t.dataset.set?.startsWith("fx") && P.step === "fixing") { const id = t.id; renderPanel(); $<HTMLInputElement>(`#${id}`)?.focus(); return; }
+    if (t.dataset.tone !== undefined) {
+      const tone = imgTones[Number(t.dataset.tone)];
+      if (tone) {
+        const near = (c: { lab: number[] }) => (c.lab[0] - tone.lab[0]) ** 2 + 2 * ((c.lab[1] - tone.lab[1]) ** 2 + (c.lab[2] - tone.lab[2]) ** 2) < 144;
+        P.toneChoices = [...(P.toneChoices ?? []).filter((c) => !near(c)), { lab: [...tone.lab] as [number, number, number], uid: t.value }];
+        touch(true);
+      }
+      return;
+    }
     if (t.dataset.kitcount) {
       const e = kitEntries().find((x) => x.uid === t.dataset.kitcount);
       if (e) { e.count = clamp(Math.round(Number(t.value) || 1), 1, 50); touch(false); renderPanel(); }
@@ -2437,7 +2481,7 @@ function setSetting(key: NumericSetting, v: number) {
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
+    fxSide: [0, 6], toneCount: [2, 14], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);

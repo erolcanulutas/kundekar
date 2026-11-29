@@ -2,7 +2,7 @@
 import { hexToLab } from "./core/color";
 import type { PxEdit } from "./core/edits";
 import { renderFlat, renderInlay, type RenderWood } from "./core/render";
-import { finish, prepare, type Prepared, type SimplifyInput, type SimplifyResult } from "./core/simplify";
+import { extractTones, finish, prepare, toneWoods, type Prepared, type SimplifyInput, type SimplifyResult, type Tone, type ToneChoice } from "./core/simplify";
 import { blurPassesFor, vectorize, type WoodOutline } from "./core/vectorize";
 
 export interface JobRequest {
@@ -20,6 +20,9 @@ export interface JobRequest {
   smoothing: number;
   sourcePx: number;
   edits: PxEdit[];
+  maxTones: number; // image tones mode: how many colours to look for
+  imageKey: number; // changes whenever the working image does
+  toneChoices: ToneChoice[]; // the user's pinned tone -> wood choices
 }
 
 export interface JobResponse {
@@ -30,10 +33,13 @@ export interface JobResponse {
   outlines?: WoodOutline[];
   ms?: number;
   needRgba?: boolean; // the cache was empty: send the image again
+  tones?: Tone[]; // image tones mode: the colours found...
+  toneWood?: number[]; // ...and the wood each became
   error?: string;
 }
 
-let cache: { key: string; prep: Prepared } | null = null;
+let cache: { key: string; prep: Prepared; tones?: Tone[]; toneWood?: number[] } | null = null;
+let toneCache: { key: string; tones: Tone[] } | null = null; // tones depend on the image and the count only
 
 const post = (msg: JobResponse, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(msg, transfer);
 
@@ -55,7 +61,15 @@ self.onmessage = (e: MessageEvent<JobRequest>) => {
     };
     if (!cache || cache.key !== q.baseKey) {
       if (!q.rgba) { post({ id: q.id, needRgba: true }); return; }
-      cache = { key: q.baseKey, prep: prepare(inp) };
+      let tones: Tone[] | undefined, toneWood: number[] | undefined;
+      if (q.colorWeight >= 2) {
+        const tk = `${q.imageKey}:${q.width}x${q.height}:${q.maxTones}`;
+        if (!toneCache || toneCache.key !== tk) toneCache = { key: tk, tones: extractTones(q.rgba, q.width, q.height, q.maxTones) };
+        tones = toneCache.tones;
+        toneWood = toneWoods(tones, q.toneChoices, inp.woodLabs);
+        inp.tones = tones; inp.toneWood = toneWood;
+      }
+      cache = { key: q.baseKey, prep: prepare(inp), tones, toneWood };
     }
     const result = finish(cache.prep, inp, q.edits);
     const flat = renderFlat(result.labels, q.width, q.height, q.woods);
@@ -64,7 +78,7 @@ self.onmessage = (e: MessageEvent<JobRequest>) => {
     const outlines = vectorize(result.labels, q.width, q.height, q.woods.length, q.pxPerMm, true, passes);
     const transfer = [flat.buffer, inlay.buffer, result.labels.buffer] as ArrayBuffer[];
     for (const o of outlines) for (const l of o.loops) transfer.push(l.buffer as ArrayBuffer);
-    post({ id: q.id, result, flat, inlay, outlines, ms: performance.now() - t0 }, transfer);
+    post({ id: q.id, result, flat, inlay, outlines, ms: performance.now() - t0, tones: cache.tones, toneWood: cache.toneWood }, transfer);
   } catch (err) {
     post({ id: q.id, error: String(err) });
   }

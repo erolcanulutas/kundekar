@@ -7,7 +7,7 @@
 //   5. ...and refilled from neighbouring woods, preferring the closest color.
 // Pure functions: runs in a worker, and later in a Node CLI.
 
-import { rgbToLab, type Lab } from "./color";
+import { labToRgb, rgbToHex, rgbToLab, type Lab } from "./color";
 import { applyEdits, type PxEdit } from "./edits";
 
 export interface SimplifyInput {
@@ -18,8 +18,10 @@ export interface SimplifyInput {
   woodLabs: Lab[]; // index 0 = base wood
   minFeatureMm: number; // thinnest line kept
   minAreaMm2: number; // smallest island kept
-  colorWeight: number;
+  colorWeight: number; // 0 = lightness, 1 = colour, 2 = image tones (tones + toneWood below)
   smoothing: number; // 0..1
+  tones?: Tone[]; // image tones mode: the artwork's colours...
+  toneWood?: number[]; // ...and the wood each one becomes
   sourcePx: number; // working pixels per source-image pixel (>1 when a small image is enlarged)
 }
 
@@ -45,6 +47,8 @@ export interface Prepared {
   A: Float32Array;
   B: Float32Array;
   released: number;
+  refLabs: Lab[]; // per wood, the colour its pixels are compared with when gaps are refilled
+  cw: number; // chroma weight for that comparison
 }
 
 export function simplify(inp: SimplifyInput, edits: PxEdit[] = []): SimplifyResult {
@@ -60,7 +64,7 @@ export function finish(prep: Prepared, inp: SimplifyInput, edits: PxEdit[]): Sim
   if (edits.length) {
     applyEdits(labels, w, h, k, edits);
     // Edits obey the same rules: no lines thinner, no islands smaller than allowed.
-    released += removeThin(labels, w, h, k, (inp.minFeatureMm / 2) * inp.pxPerMm, prep.L, prep.A, prep.B, woodLabs, inp.colorWeight);
+    released += removeThin(labels, w, h, k, (inp.minFeatureMm / 2) * inp.pxPerMm, prep.L, prep.A, prep.B, prep.refLabs, prep.cw);
     released += removeSmallIslands(labels, w, h, k, inp.minAreaMm2 * inp.pxPerMm * inp.pxPerMm);
   }
   return {
@@ -92,32 +96,57 @@ export function prepare(inp: SimplifyInput): Prepared {
   // Lightness stretch: map image 1st..99th percentile onto the wood range.
   // Statistics over the artwork only: transparent pixels (the board border, or
   // around a "fit" image) are not part of the picture.
-  const [lo, hi] = percentiles(L, transparent, 0.01, 0.99);
-  let wLo = Infinity, wHi = -Infinity;
-  for (const lab of woodLabs) { wLo = Math.min(wLo, lab[0]); wHi = Math.max(wHi, lab[0]); }
-  const scale = hi - lo > 1 ? (wHi - wLo) / (hi - lo) : 1;
-  for (let i = 0; i < n; i++) L[i] = wLo + (L[i] - lo) * scale;
+  // (Image tones compare the picture with its own colours, so no stretch there.)
+  const toneMode = inp.colorWeight >= 2 && !!inp.tones?.length && inp.toneWood?.length === inp.tones.length;
+  if (!toneMode) {
+    const [lo, hi] = percentiles(L, transparent, 0.01, 0.99);
+    let wLo = Infinity, wHi = -Infinity;
+    for (const lab of woodLabs) { wLo = Math.min(wLo, lab[0]); wHi = Math.max(wHi, lab[0]); }
+    const scale = hi - lo > 1 ? (wHi - wLo) / (hi - lo) : 1;
+    for (let i = 0; i < n; i++) L[i] = wLo + (L[i] - lo) * scale;
+  }
   // Transparent areas become base wood; give them its color before blurring so
   // they don't bleed black into the image edges.
-  for (let i = 0; i < n; i++) if (transparent[i]) { L[i] = woodLabs[0][0]; A[i] = woodLabs[0][1]; B[i] = woodLabs[0][2]; }
+  // In tone mode: the colour of the lightest tone mapped to the base, else the base wood's.
+  const baseRef: Lab = toneMode ? (inp.tones!.find((_, t) => inp.toneWood![t] === 0)?.lab ?? woodLabs[0]) : woodLabs[0];
+  for (let i = 0; i < n; i++) if (transparent[i]) { L[i] = baseRef[0]; A[i] = baseRef[1]; B[i] = baseRef[2]; }
 
   // Blur before the hard colour decision. An enlarged small image carries JPEG
   // noise and pixel steps at the scale of its own pixels, so blur at that scale too.
   const blurR = Math.max(0, Math.round(Math.max(detailPx * 0.35, inp.smoothing * inp.sourcePx * 0.8)));
   if (blurR > 0) for (const ch of [L, A, B]) boxBlur3(ch, w, h, blurR);
 
-  // 2. Nearest wood
-  const cw = inp.colorWeight;
+  // 2. Nearest wood (or nearest image tone, then that tone's wood)
+  const cw = toneMode ? TONE_CHROMA : inp.colorWeight;
   const labels = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    if (transparent[i]) { labels[i] = 0; continue; }
-    let best = 0, bestD = Infinity;
-    for (let j = 0; j < k; j++) {
-      const dl = L[i] - woodLabs[j][0], da = A[i] - woodLabs[j][1], db = B[i] - woodLabs[j][2];
-      const d = dl * dl + cw * (da * da + db * db);
-      if (d < bestD) { bestD = d; best = j; }
+  let refLabs: Lab[] = woodLabs;
+  if (toneMode) {
+    const tones = inp.tones!, tw = inp.toneWood!;
+    for (let i = 0; i < n; i++) {
+      if (transparent[i]) { labels[i] = 0; continue; }
+      let best = 0, bestD = Infinity;
+      for (let t = 0; t < tones.length; t++) {
+        const d = toneDist(L[i], A[i], B[i], tones[t].lab[0], tones[t].lab[1], tones[t].lab[2]);
+        if (d < bestD) { bestD = d; best = t; }
+      }
+      labels[i] = Math.min(k - 1, tw[best]);
     }
-    labels[i] = best;
+    // each wood's reference colour = the share-weighted mean of its tones
+    refLabs = woodLabs.map((wl, j) => {
+      const mine = tones.filter((_, t) => tw[t] === j), m = mine.reduce((a, t) => a + t.share, 0);
+      return m > 0 ? mine.reduce<Lab>((acc, t) => [acc[0] + (t.lab[0] * t.share) / m, acc[1] + (t.lab[1] * t.share) / m, acc[2] + (t.lab[2] * t.share) / m], [0, 0, 0]) : wl;
+    });
+  } else {
+    for (let i = 0; i < n; i++) {
+      if (transparent[i]) { labels[i] = 0; continue; }
+      let best = 0, bestD = Infinity;
+      for (let j = 0; j < k; j++) {
+        const dl = L[i] - woodLabs[j][0], da = A[i] - woodLabs[j][1], db = B[i] - woodLabs[j][2];
+        const d = dl * dl + cw * (da * da + db * db);
+        if (d < bestD) { bestD = d; best = j; }
+      }
+      labels[i] = best;
+    }
   }
 
   // 3. Majority filter, then smooth region borders
@@ -129,19 +158,19 @@ export function prepare(inp: SimplifyInput): Prepared {
   if (smoothR >= 1) smoothLabels(labels, w, h, k, smoothR);
 
   // 4 + 5. Thin lines: opening, release, refill.
-  let released = removeThin(labels, w, h, k, radiusPx, L, A, B, woodLabs, cw);
+  let released = removeThin(labels, w, h, k, radiusPx, L, A, B, refLabs, cw);
   // Refill grows regions pixel by pixel; round those new borders off, then
   // enforce the line width once more, since smoothing can pinch a neck.
   if (smoothR >= 1) {
     smoothLabels(labels, w, h, k, Math.max(1, Math.round(smoothR / 2)));
-    released += removeThin(labels, w, h, k, radiusPx, L, A, B, woodLabs, cw);
+    released += removeThin(labels, w, h, k, radiusPx, L, A, B, refLabs, cw);
   }
 
   // 6. Small islands last: whatever survived above but is too small is filled
   // by the wood it touches most.
   released += removeSmallIslands(labels, w, h, k, inp.minAreaMm2 * inp.pxPerMm * inp.pxPerMm);
 
-  return { labels, L, A, B, released };
+  return { labels, L, A, B, released, refLabs, cw };
 }
 
 function removeThin(labels: Uint8Array, w: number, h: number, k: number, radiusPx: number,
@@ -423,4 +452,144 @@ export function planRounds(adjacency: boolean[][], stats: WoodStat[]): number[][
     if (slot) slot.push(t.i); else rounds.push([t.i]);
   }
   return rounds;
+}
+
+// ---- image tones: the artwork's own colours, each mapped to a wood by the user
+
+export interface Tone { lab: Lab; share: number; hex: string }
+/** A tone the user pinned to a wood (matched to new tones by colour, so it survives re-detection). */
+export interface ToneChoice { lab: Lab; wood: number }
+
+const TONE_CHROMA = 2; // chroma counts double: a pale pink cheek is a different tone from cream skin
+const toneDist = (l1: number, a1: number, b1: number, l2: number, a2: number, b2: number) =>
+  (l1 - l2) ** 2 + TONE_CHROMA * ((a1 - a2) ** 2 + (b1 - b2) ** 2);
+
+function seeded(seed: number) {
+  let t = seed >>> 0;
+  return () => { t += 0x6d2b79f5; let r = Math.imul(t ^ (t >>> 15), 1 | t); r ^= r + Math.imul(r ^ (r >>> 7), 61 | r); return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
+}
+
+/**
+ * The artwork's main colours: k-means (k = maxTones) in Lab with chroma weighted up,
+ * over flat areas only (edge pixels are blends of two colours, not tones of their own),
+ * then tones closer than a just-visible step are merged and specks dropped.
+ */
+export function extractTones(rgba: Uint8ClampedArray, w: number, h: number, maxTones: number): Tone[] {
+  const n = w * h;
+  const L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n), ok = new Uint8Array(n);
+  for (let i = 0, o = 0; i < n; i++, o += 4) {
+    const lab = rgbToLab(rgba[o], rgba[o + 1], rgba[o + 2]);
+    L[i] = lab[0]; A[i] = lab[1]; B[i] = lab[2]; ok[i] = rgba[o + 3] >= 128 ? 1 : 0;
+  }
+  // flat pixels: close to their neighbours two pixels away
+  const pts: number[] = [];
+  const stride = Math.max(1, Math.round(Math.sqrt(n / 80000)));
+  for (let y = 2; y < h - 2; y += stride) for (let x = 2; x < w - 2; x += stride) {
+    const i = y * w + x;
+    if (!ok[i]) continue;
+    let flat = true;
+    for (const j of [i - 2, i + 2, i - 2 * w, i + 2 * w]) {
+      if (!ok[j] || toneDist(L[i], A[i], B[i], L[j], A[j], B[j]) > 36) { flat = false; break; }
+    }
+    if (flat) pts.push(i);
+  }
+  if (!pts.length) return [];
+  const k = Math.max(2, Math.min(maxTones, pts.length));
+  // k-means++ seeding, seeded so the same image gives the same tones
+  const rand = seeded(1234567);
+  const cL: number[] = [], cA: number[] = [], cB: number[] = [];
+  const first = pts[Math.floor(rand() * pts.length)];
+  cL.push(L[first]); cA.push(A[first]); cB.push(B[first]);
+  const dmin = new Float64Array(pts.length).fill(Infinity);
+  while (cL.length < k) {
+    let sum = 0;
+    const c = cL.length - 1;
+    for (let p = 0; p < pts.length; p++) {
+      const i = pts[p];
+      dmin[p] = Math.min(dmin[p], toneDist(L[i], A[i], B[i], cL[c], cA[c], cB[c]));
+      sum += dmin[p];
+    }
+    if (sum <= 0) break;
+    let r = rand() * sum, pick = pts.length - 1;
+    for (let p = 0; p < pts.length; p++) { r -= dmin[p]; if (r <= 0) { pick = p; break; } }
+    cL.push(L[pts[pick]]); cA.push(A[pts[pick]]); cB.push(B[pts[pick]]);
+  }
+  const K = cL.length, assign = new Int32Array(pts.length);
+  for (let it = 0; it < 15; it++) {
+    const sL = new Float64Array(K), sA = new Float64Array(K), sB = new Float64Array(K), cnt = new Float64Array(K);
+    for (let p = 0; p < pts.length; p++) {
+      const i = pts[p];
+      let best = 0, bd = Infinity;
+      for (let c = 0; c < K; c++) { const d = toneDist(L[i], A[i], B[i], cL[c], cA[c], cB[c]); if (d < bd) { bd = d; best = c; } }
+      assign[p] = best; sL[best] += L[i]; sA[best] += A[i]; sB[best] += B[i]; cnt[best]++;
+    }
+    for (let c = 0; c < K; c++) if (cnt[c]) { cL[c] = sL[c] / cnt[c]; cA[c] = sA[c] / cnt[c]; cB[c] = sB[c] / cnt[c]; }
+  }
+  let tones = Array.from({ length: K }, (_, c) => ({ lab: [cL[c], cA[c], cB[c]] as Lab, n: 0 }));
+  for (let p = 0; p < pts.length; p++) tones[assign[p]].n++;
+  // merge tones a viewer would call the same colour; drop specks into their nearest tone
+  const merge = (a: number, b: number) => {
+    const ta = tones[a], tb = tones[b], m = ta.n + tb.n || 1;
+    ta.lab = [(ta.lab[0] * ta.n + tb.lab[0] * tb.n) / m, (ta.lab[1] * ta.n + tb.lab[1] * tb.n) / m, (ta.lab[2] * ta.n + tb.lab[2] * tb.n) / m];
+    ta.n += tb.n;
+    tones.splice(b, 1);
+  };
+  for (let again = true; again;) {
+    again = false;
+    let bi = -1, bj = -1, bd = 10 * 10; // closer than ~10 weighted units
+    for (let i = 0; i < tones.length; i++) for (let j = i + 1; j < tones.length; j++) {
+      const d = toneDist(...tones[i].lab, ...tones[j].lab);
+      if (d < bd) { bd = d; bi = i; bj = j; }
+    }
+    if (bi >= 0) { merge(bi, bj); again = true; }
+  }
+  const total = pts.length;
+  for (let again = true; again;) {
+    again = false;
+    const small = tones.findIndex((t) => t.n / total < 0.004);
+    if (small >= 0 && tones.length > 2) {
+      let near = -1, nd = Infinity;
+      tones.forEach((t, j) => { if (j !== small) { const d = toneDist(...t.lab, ...tones[small].lab); if (d < nd) { nd = d; near = j; } } });
+      if (near >= 0) { const [a, b] = near < small ? [near, small] : [small, near]; merge(a, b); again = true; }
+    }
+  }
+  tones = tones.sort((a, b) => b.lab[0] - a.lab[0]); // light to dark
+  return tones.map((t) => ({ lab: t.lab, share: t.n / total, hex: rgbToHex(labToRgb(...t.lab)) }));
+}
+
+/** Which wood each tone becomes: the user's pinned choice for a matching colour, else the closest wood by rank and colour. */
+export function toneWoods(tones: Tone[], choices: ToneChoice[], woodLabs: Lab[]): number[] {
+  // default: spread the tones' lightness over the woods' lightness range, then nearest wood
+  let tLo = Infinity, tHi = -Infinity, wLo = Infinity, wHi = -Infinity;
+  for (const t of tones) { tLo = Math.min(tLo, t.lab[0]); tHi = Math.max(tHi, t.lab[0]); }
+  for (const l of woodLabs) { wLo = Math.min(wLo, l[0]); wHi = Math.max(wHi, l[0]); }
+  const sc = tHi - tLo > 1 ? (wHi - wLo) / (tHi - tLo) : 1;
+  const pinned: boolean[] = [];
+  const out = tones.map((t, ti) => {
+    let pin = -1, pd = 12 * 12;
+    choices.forEach((c) => { const d = toneDist(...c.lab, ...t.lab); if (d < pd && c.wood < woodLabs.length) { pd = d; pin = c.wood; } });
+    pinned[ti] = pin >= 0;
+    if (pin >= 0) return pin;
+    const L = wLo + (t.lab[0] - tLo) * sc;
+    let best = 0, bd = Infinity;
+    woodLabs.forEach((wl, j) => { const d = (L - wl[0]) ** 2 + 0.5 * ((t.lab[1] - wl[1]) ** 2 + (t.lab[2] - wl[2]) ** 2); if (d < bd) { bd = d; best = j; } });
+    return best;
+  });
+  // Big, clearly different colours (a cream body on a white ground) should not share a wood
+  // by default: the smaller one moves to the nearest wood nobody bigger has taken.
+  const order = tones.map((_, i) => i).sort((a, b) => tones[b].share - tones[a].share);
+  const taken = new Map<number, number>(); // wood -> tone that holds it
+  for (const i of order) if (pinned[i]) taken.set(out[i], i);
+  for (const i of order) {
+    if (pinned[i] || tones[i].share < 0.03) continue;
+    const holder = taken.get(out[i]);
+    if (holder !== undefined && holder !== i && toneDist(...tones[holder].lab, ...tones[i].lab) > 15 * 15) {
+      const L = wLo + (tones[i].lab[0] - tLo) * sc;
+      let best = -1, bd = Infinity;
+      woodLabs.forEach((wl, j) => { if (taken.has(j)) return; const d = Math.abs(L - wl[0]); if (d < bd) { bd = d; best = j; } }); // by lightness: the next lighter or darker wood
+      if (best >= 0) out[i] = best;
+    }
+    if (!taken.has(out[i])) taken.set(out[i], i);
+  }
+  return out;
 }

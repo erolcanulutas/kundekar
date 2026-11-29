@@ -21,7 +21,8 @@ export interface MachineSettings {
   minRetained: number; // thinnest inlay edge still worth keeping, mm
   minLineMm: number; // thinnest line / narrowest region kept (never below what the bit can hold)
   minAreaMm2: number; // islands smaller than this are filled by the surrounding wood
-  colorWeight: number; // 0 = "Light & dark" (lightness only), 1 = "Color" (full perceptual distance)
+  colorWeight: number; // 0 = "Light & dark" (lightness only), 1 = "Color" (full perceptual distance), 2 = "Image tones" (picked per tone)
+  toneCount: number; // image tones: how many colours to look for at most
   smoothing: number; // 0 = raw pixel edges, 1 = strongly rounded region borders
   cureHours: number; // glue cure time before surfacing
   // Tools and feeds (mm, mm/min). One file per tool per operation.
@@ -85,6 +86,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   minLineMm: 2,
   minAreaMm2: 4,
   colorWeight: 0,
+  toneCount: 8,
   smoothing: 0.7,
   cureHours: 24,
   vFeed: 1000,

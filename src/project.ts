@@ -28,7 +28,8 @@ export interface Project {
   step: string; // id of the step the user is on
   done: Record<string, number>; // step id -> time it was marked done
   log: { t: number; text: string }[];
-  kit?: KitEntry[]; // the workholding set to cut (Fixing step); filled with a default set on first use
+  kit?: KitEntry[];
+  toneChoices?: { lab: [number, number, number]; uid: string }[]; // image tones: the wood the user picked for a colour // the workholding set to cut (Fixing step); filled with a default set on first use
 }
 
 export function newProject(name = "Untitled inlay"): Project {

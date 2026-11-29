@@ -412,3 +412,13 @@ ul.setlist li:first-child { border-top: 0; }
 .s3-mode { margin-left: auto; flex: none; }
 .s3-mode .seg button { color: #e9dfcd; border-color: #5a4b3c; }
 .s3-mode .seg button[aria-pressed="true"] { background: #e9dfcd; color: #231c15; }
+/* image tones */
+ul.tonelist { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+ul.tonelist li { display: flex; align-items: center; gap: 8px; }
+.tone-sw { width: 26px; height: 26px; border-radius: var(--r); border: 1px solid var(--rule); flex: none; }
+.tone-sw.wood { width: 14px; height: 26px; }
+.tone-arrow { color: var(--ink-3); }
+ul.tonelist select { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--card); }
+.tone-n { width: 3.6em; text-align: right; font-size: 12px; color: var(--ink-3); }
+.field.tones { display: block; }
+.field.tones > label { display: block; margin-bottom: 4px; }
