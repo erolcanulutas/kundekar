@@ -38,7 +38,9 @@ downloaded from Hugging Face on first use and cached.
       cleanup, real-scale preview, saved multi-day projects
 - [x] **MVP 2:** round planning, per-round pocket and plug SVGs, workshop checklist (DXF later if needed)
 - [x] **MVP 3:** native G-code: end-mill clearing, V-carve pockets and mirrored plugs,
-      surfacing; Mach3 (.tap) and generic (.nc). *Registration holes not yet.*
+      surfacing; Mach3 (.tap) and generic (.nc)
+- [x] **Fixing:** a corner stop, side stops and offset clamps to cut on your own machine
+      (G-code and SVG), and step-by-step drawings for every workshop task
 - [ ] Downloadable/offline version (same TypeScript core)
 - [ ] Extras: engraving lines, 2.5D relief
 

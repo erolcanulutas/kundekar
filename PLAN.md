@@ -143,7 +143,14 @@ Implemented in `src/core/simplify.ts` (steps 1–3 and a colour-level version of
    leftover at ideal depth), plugs with start depth = pocket − glue gap, zigzag surfacing
    in passes. Mach3 .tap and generic .nc, one file per tool per operation, Z0 kept on
    the base's original top for every round. Verified by height-map simulation of the
-   emitted G-code. Next: registration pin holes, smarter linking (fewer lifts), arcs.
+   emitted G-code. Next: smarter linking (fewer lifts), arcs.
+4b. **Fixing step:** done (2026-11-29). Registration by a corner stop instead of pin
+   holes: a workholding kit (L corner stop, side stops, slotted offset clamps) cut from
+   sheet stock on the same machine, bolted into the spoilboard hole grid, downloadable as
+   G-code (holes and outline as continuous ramps, tabs off the reference faces) and SVG.
+   Every workshop task has a strip of to-scale drawings: how to clamp, which bit, where
+   to zero X/Y, which Z to type after a bit change (touch the current top, Z = -i x
+   surfacing per round).
 5. Downloadable/offline version reusing the same core.
 6. Extras: engraving lines, 2.5D, UI polish.
 

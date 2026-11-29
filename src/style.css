@@ -336,3 +336,32 @@ kbd { font: 11px var(--mono); border: 1px solid var(--rule); border-bottom-width
 .task.done label b { text-decoration: line-through; text-decoration-color: var(--turq); color: var(--ink-3); }
 .tdesc { font-size: 12.5px; color: var(--ink-2); margin: 3px 0 0 24px; }
 .tfiles { margin: 6px 0 0 24px; }
+
+/* ---- Workshop drawings ---- */
+.figbtn { display: block; width: 100%; padding: 0; border: 1px solid var(--rule-soft); border-radius: var(--r); background: var(--card); cursor: zoom-in; line-height: 0; }
+.figbtn:hover { border-color: var(--turq); }
+.figbtn.wide { margin-bottom: 12px; }
+svg.fig { display: block; width: 100%; height: auto; max-height: 340px; }
+svg.fig.mini { max-height: 150px; }
+svg.fig text { font-family: var(--sans); }
+svg.fig .mono { font-family: var(--mono); }
+ol.figs { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; counter-reset: fig; }
+ol.figs li { counter-increment: fig; display: grid; gap: 5px; align-content: start; font-size: 12.5px; line-height: 1.4; color: var(--ink-2); }
+ol.figs li > span::before { content: counter(fig) ". "; font-family: var(--mono); color: var(--turq); font-weight: 600; }
+ol.figs.big { grid-template-columns: 1fr; gap: 16px; }
+ol.figs.big li { font-size: 13px; }
+ol.figs.big svg.fig.mini { max-height: 170px; }
+details.howto { margin-top: 8px; }
+details.howto > summary, details.more > summary { cursor: pointer; font-size: 12.5px; font-weight: 500; color: var(--turq); list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+details.howto > summary::-webkit-details-marker, details.more > summary::-webkit-details-marker { display: none; }
+details.howto > summary::before, details.more > summary::before { content: "▸"; transition: transform 0.15s; }
+details[open].howto > summary::before, details[open].more > summary::before { transform: rotate(90deg); }
+details.more { margin: 4px 0 12px; }
+details.more[open] > summary { margin-bottom: 10px; }
+ul.kitfiles { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--rule-soft); }
+ul.kitfiles li { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--rule-soft); }
+ul.kitfiles li b { flex: 1; font-weight: 500; }
+dialog.figdlg { width: min(1000px, 94vw); }
+.figbig svg.fig { max-height: 72vh; }
+.figbig svg.fig.mini { max-height: 60vh; }
+dialog.figdlg .dlg-body { max-height: 85vh; }

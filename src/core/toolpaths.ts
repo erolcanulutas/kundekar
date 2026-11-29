@@ -25,7 +25,7 @@ export interface Cut {
   zs?: number[][]; // optional per-point Z for each path (variable-depth passes)
 }
 
-interface Field {
+export interface Field {
   sd: Float32Array;
   W: number;
   H: number;
@@ -58,6 +58,12 @@ export function signedField(loops: ArrayLike<number>[], ox: number, oy: number, 
       for (let i = i0; i <= i1; i++) mask[j * W + i] = 1;
     }
   }
+  return fieldFromMask(mask, W, H, res, ox, oy);
+}
+
+/** Signed distance field from a pixel mask (1 = inside), pixel (0,0)'s corner at ox, oy. */
+export function fieldFromMask(mask: Uint8Array, W: number, H: number, res: number, ox: number, oy: number): Field {
+  const n = W * H;
   const fin = new Float32Array(n), fout = new Float32Array(n);
   for (let i = 0; i < n; i++) { fin[i] = mask[i] ? INF : 0; fout[i] = mask[i] ? 0 : INF; }
   edt(fin, W, H);
@@ -84,7 +90,7 @@ const CX = [0, 1, 1, 0], CY = [0, 0, 1, 1], CBIT = [8, 4, 2, 1];
  * Closed loops around { v >= level }, where v = sign * sd. Outside the field the
  * value is padIn ? +inf : -inf. Returns loops in mm, simplified to tol.
  */
-function iso(f: Field, sign: 1 | -1, level: number, padIn: boolean, tol: number): number[][] {
+export function iso(f: Field, sign: 1 | -1, level: number, padIn: boolean, tol: number): number[][] {
   const { W, H } = f;
   const W2 = W + 2, H2 = H + 2;
   const lv = level + 1e-6;

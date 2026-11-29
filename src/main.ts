@@ -18,6 +18,8 @@ import ProcessWorker from "./worker?worker";
 import GcodeWorker from "./gcode.worker?worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
+import { BOLTS, boltLength, cbDepth, partDefs, type FixtureSettings, type PartId } from "./core/fixtures";
+import { figKit, figSection, figSetup, figThumb, figZero, outlines } from "./figures";
 
 // ---------------------------------------------------------------- state
 
@@ -144,9 +146,10 @@ const STEPS: Step[] = [
     blocker: () => (result ? null : "Wait for the preview to finish."),
     render: renderRefine,
   },
+  { id: "fixing", title: "Fixing", sub: "Workholding kit, set-up", phase: "Workshop", view: "inlay", blocker: () => null, render: renderFixing },
   {
     id: "rounds", title: "Rounds", sub: "Pocket · plug · glue · surface", phase: "Workshop", view: "inlay",
-    blocker: () => "Last step. Native G-code is the next milestone (MVP 3); until then, cut the SVG files in your CAM.",
+    blocker: () => "This is the last step.",
     render: renderRounds,
   },
 ];
@@ -763,13 +766,18 @@ function bbox(loops: Float32Array[]) {
 
 function renderRounds(): string {
   const plan = roundPlan();
-  const intro = head(6, "Rounds", "Each round: cut the pocket, cut the mirrored plug, glue, let it cure, surface flat. Tick each step as you go; progress is saved, so you can come back tomorrow.");
+  const intro = head(7, "Rounds", "Each round: cut the pocket, cut the mirrored plug, glue, let it cure, surface flat. Tick each step as you go; progress is saved, so you can come back tomorrow.");
   if (!plan) return `${intro}<div class="sec"><p class="muted busy">Preparing the plan</p></div>`;
   const { shapes } = plan;
   if (!shapes.length) return `${intro}<div class="sec"><p>Only the base wood is left, so there is nothing to inlay. Lower the thinnest line or smallest area in step 4.</p></div>`;
   if (selRound >= shapes.length) selRound = firstOpenRound(shapes);
   const s = P.settings, woods = allWoods(), T = P.base.thickness, n = shapes.length;
   const D = s.pocketDepth, sr = s.surfacePerRound, plugD = D + s.glueGap;
+  const nextKey = shapes.flatMap((r, i) => roundTasks(i, r)).find((k) => !P.done[k]);
+  const fx = fxSettings(), baseC = P.base.color;
+  const zTxt = (i: number) => `Z = ${fmt(-i * sr)}`;
+  const howto = (key: string, frames: [string, string][]) => `<details class="howto" ${key === nextKey ? "open" : ""}><summary>Show me how</summary>
+      <ol class="figs">${frames.map(([svg, cap]) => fig(svg, cap)).join("")}</ol></details>`;
   const tick = (key: string, title: string, body: string, extra = "") => `
     <li class="task ${P.done[key] ? "done" : ""}"><label><input type="checkbox" data-task="${key}" ${P.done[key] ? "checked" : ""} /> <b>${title}</b></label>
       <div class="tdesc">${body}</div>${extra}</li>`;
@@ -783,11 +791,17 @@ function renderRounds(): string {
     const top = T - i * sr;
     const plugs = r.plugs.map((p) => {
       const w = woods[p.wood];
-      return tick(`r${i}:plug:${w.uid}`, `Cut the ${esc(w.name)} plug (mirrored)`,
+      const pk = `r${i}:plug:${w.uid}`;
+      return tick(pk, `Cut the ${esc(w.name)} plug (mirrored)`,
         `From a ${fmt(w.thickness)} mm ${esc(w.name)} board at least <b>${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm</b>. V-bit ${s.vAngle}°, plug depth <b>${fmt(plugD)} mm</b> (pocket + ${fmt(s.glueGap)} mm glue gap). ${fmt(p.areaMm2 / 100, 1)} cm².`,
         `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
            <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>
-           <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>`);
+           <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>${howto(pk, [
+             [figSetup({ W: p.w, H: p.h, stage: 3, boardColor: w.color, boardLabel: w.name, mini: true }, fx), `Clamp a ${esc(w.name)} board, at least ${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm, in the same corner.`],
+             ...(s.millOn ? [[figZero("end", "Z = 0", "X0 Y0 on the corner", w.color), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the corner, Z on the board's top. Run the clear file.`] as [string, string]] : []),
+             [figZero("v", "Z = 0", s.millOn ? null : "X0 Y0 on the corner", w.color), `${s.vAngle}° V-bit${s.millOn ? ": keep X/Y, touch the top again, Z = 0" : ": zero X/Y on the corner, Z on the top"}. Run the V-carve file.`],
+             [figThumb(p.loops, p.w, p.h, "#b9a98d", w.color), "The plug stands up, already mirrored."],
+           ])}`);
     }).join("");
     return `<section class="round sel ${doneN === keys.length ? "done" : ""}">${head}
       <ol class="tasks">
@@ -795,12 +809,26 @@ function renderRounds(): string {
           `V-bit ${s.vAngle}°, <b>${fmt(D)} mm deep</b> from the current top (${fmt(top)} mm thick): Z <b>${fmt(-(i * sr + D))}</b> from the original top. ${fmt(r.pocketAreaMm2 / 100, 1)} cm², from X ${fmt(b.x0, 0)}–${fmt(b.x1, 0)} and Y ${fmt(b.y0, 0)}–${fmt(b.y1, 0)} mm (board's top-left corner).`,
           `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="pocket:${i}:clear">↓ 1 · Clear (${fmt(s.millDia, 1)} mm end mill)</button>` : ""}
              <button class="btn small" data-nc="pocket:${i}:v">↓ ${s.millOn ? 2 : 1} · V-carve (${s.vAngle}° V-bit)</button>
-             <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>`)}
+             <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:pocket`, [
+             [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
+             ...(s.millOn ? [[figZero("end", zTxt(i), "X0 Y0 on the corner", baseC), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the corner, touch the top and set <b>${zTxt(i)}</b>. Run file 1.`] as [string, string]] : []),
+             [figZero("v", zTxt(i), s.millOn ? null : "X0 Y0 on the corner", baseC), `${s.vAngle}° V-bit: ${s.millOn ? "keep X/Y, " : "zero X/Y on the corner, "}touch the top and set <b>${zTxt(i)}</b>. Run file ${s.millOn ? 2 : 1}.`],
+             [figThumb(r.pocket, work!.wMm, work!.hMm, baseC, "#3b3027"), "The pocket, seen from above."],
+           ])}`)}
         ${plugs}
-        ${tick(`r${i}:glue`, `Glue the plug${r.plugs.length > 1 ? "s" : ""} in and clamp`, `<span data-cure="${i}">${cureText(i)}</span>`)}
+        ${tick(`r${i}:glue`, `Glue the plug${r.plugs.length > 1 ? "s" : ""} in and clamp`, `<span data-cure="${i}">${cureText(i)}</span>`, howto(`r${i}:glue`, [
+          [figSection("glue", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Unclamp the base. Spread glue thinly on the pocket walls."],
+          [figSection("press", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Flip the plug board face down and press it in until it seats on the walls."],
+          [figSection("clamp", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Clamp evenly and leave it ${fmt(s.cureHours, 1)} h.`],
+        ]))}
         ${tick(`r${i}:surface`, "Surface flat",
           `Down to Z <b>${fmt(-(i + 1) * sr)}</b> from the original top: removes the plug's excess and ${fmt(sr)} mm of the base. The board is then ${fmt(T - (i + 1) * sr)} mm thick.`,
-          `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>`)}
+          `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>${howto(`r${i}:surface`, [
+            [figSection("saw", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Optional: saw off most of the plug board, about 2 mm above the base. Surfacing is then quick."],
+            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx), "Clamp the base back in the corner, the same way round."],
+            [figZero("surf", zTxt(i), null, baseC), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
+            [figSection("surface", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Run the surfacing file: the board is flat again."],
+          ])}`)}
       </ol></section>`;
   }).join("");
   const d = derive(s, P.base, P.tones);
@@ -809,13 +837,139 @@ function renderRounds(): string {
       <dl class="readout">
         <dt>Base after the last round</dt><dd>${fmt(T - n * sr)} mm</dd>
         <dt>Depth the first inlay keeps</dt><dd>≈ ${fmt(D - n * sr)} mm</dd>
-        <dt>Zero Z on the base's original top</dt><dd>and keep it</dd>
+        <dt>X0 Y0, every round</dt><dd>stop corner</dd>
+        <dt>Z after a bit change</dt><dd>as shown</dd>
       </dl>
       <div class="field" style="margin-top:10px"><label for="f-cureHours">Glue cure time</label><span><input id="f-cureHours" type="number" min="0.5" max="168" step="0.5" value="${s.cureHours}" data-set="cureHours" /><span class="unit">h</span></span></div>
       ${d.warnings.length ? `<ul class="warns">${d.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
     </div>
     <div class="sec rounds-list">${cards}</div>
-    <div class="sec"><p class="muted" style="font-size:12.5px;margin:0">Changing the image, woods or settings after you start cutting changes this plan. Export the project as a backup before you begin. Files are SVG in millimetres; native G-code comes in the next milestone.</p></div>`;
+    <div class="sec"><p class="muted" style="font-size:12.5px;margin:0">Changing the image, woods or settings after you start cutting changes this plan. Export the project as a backup before you begin. G-code is metric, X0 Y0 at the corner stop. SVG files are in millimetres for other CAM.</p></div>`;
+}
+
+// ---------------------------------------------------------------- fixing: the workholding kit
+
+function fxSettings(): FixtureSettings {
+  const s = P.settings;
+  return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown, sides: s.fxSide, clamps: s.fxClamp };
+}
+
+function fxWarnings(): string[] {
+  const f = fxSettings(), b = BOLTS[f.bolt], w: string[] = [];
+  if (f.tool > b.clear - 0.3) w.push(`A ${fmt(f.tool)} mm cutter can't cut the ${fmt(b.clear)} mm bolt holes. Use a smaller end mill.`);
+  const thinnest = Math.min(P.base.thickness, ...P.tones.map((t) => t.thickness));
+  const over = f.thick - thinnest;
+  if (over > 0 && P.settings.safeZ < over + 3) {
+    w.push(`The kit stands ${fmt(over)} mm above your thinnest board (${fmt(thinnest)} mm). Raise Safe height in step 3 to at least ${fmt(over + 3)} mm, or cut the kit from thinner sheet.`);
+  }
+  if (!cbDepth(f)) w.push(`A ${fmt(f.thick)} mm sheet is too thin to sink the bolt heads; they stand ${fmt(b.headH)} mm proud.`);
+  return w;
+}
+
+const fig = (svg: string, cap: string) => `<li><button class="figbtn" data-fig aria-label="Enlarge">${svg}</button><span>${cap}</span></li>`;
+
+function boltCount(f: FixtureSettings) { return 3 + 2 * f.sides + f.clamps; }
+
+function fixingLive(): { kit: string; steps: string; info: string; warns: string } {
+  const f = fxSettings();
+  const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
+  const base = { W, H, boardColor: P.base.color, boardLabel: P.base.name };
+  const cb = cbDepth(f);
+  const warns = fxWarnings();
+  return {
+    kit: `<button class="figbtn wide" data-fig aria-label="Enlarge">${figKit(f)}</button>`,
+    info: `<dt>Bolts to buy</dt><dd>${boltCount(f)} × ${boltLength(f)}</dd>
+      <dt>Bolt holes</dt><dd>⌀ ${fmt(BOLTS[f.bolt].clear)} mm${cb ? `, heads sunk ${fmt(cb)} mm` : ""}</dd>
+      <dt>Clamp reach</dt><dd>${fmt(f.pitch + 20, 0)}–${fmt(f.pitch * 2 + 20, 0)} mm from a hole</dd>`,
+    steps: [
+      fig(figSetup({ ...base, stage: 1 }, f), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
+      fig(figSetup({ ...base, stage: 2 }, f), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
+      fig(figSetup({ ...base, stage: 3 }, f), "Bolt the side stops in line with the corner stop. Put each offset clamp in the hole drawn, slide it until the nose touches the board, swing it toward square so it presses, then tighten."),
+      fig(figZero("end", "Z = 0", "X0 Y0 on the corner", P.base.color), "Zero X and Y on the stop's inner corner, which is the board's corner. Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
+      fig(figSetup({ ...base, stage: 4 }, f), "Plug boards go in the same corner the same way, so their files line up too."),
+    ].join(""),
+    warns: warns.length ? `<ul class="warns">${warns.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "",
+  };
+}
+
+function renderFixing(): string {
+  const s = P.settings;
+  const bolts = [5, 6, 8].map((b) => `<button data-fxbolt="${b}" aria-pressed="${s.fxBolt === b}">M${b}</button>`).join("");
+  const parts: [PartId, string, number][] = [["corner", "Corner stop", 1], ["side", "Side stops", s.fxSide], ["clamp", "Offset clamps", s.fxClamp]];
+  return `${head(6, "Fixing", "Every board goes into the same corner, held the same way, so all files line up across days of gluing. Cut this kit once from sheet stock; it bolts into your spoilboard's hole grid.")}
+    <div class="sec"><h3>1 · The kit <span>cut it on your machine</span></h3>
+      <div data-live="fxkit"></div>
+      ${numField("fxThick", "Sheet thickness", "Plywood or MDF. Not thicker than your thinnest board, or raise Safe height.", 3, 40, 0.5)}
+      ${numField("fxPitch", "Spoilboard hole grid", "Distance between the threaded holes or inserts.", 20, 200, 1)}
+      <div class="field"><label>Bolts</label><span class="seg" role="group" aria-label="Bolt size">${bolts}</span><span class="hint">The thread in your spoilboard.</span></div>
+      ${numField("fxSide", "Side stops", "Extend the corner's faces along long boards.", 0, 6, 1, "pcs")}
+      ${numField("fxClamp", "Offset clamps", "Press the board into the corner from the two free sides.", 0, 8, 1, "pcs")}
+      <details class="more"><summary>Cutter for the kit</summary>
+        ${numField("fxTool", "End mill diameter", "", 1, 12, 0.025)}
+        ${numField("fxFeed", "Feed", "", 50, 10000, 50, "mm/min")}
+        ${numField("fxPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
+        ${numField("fxStepdown", "Depth per lap", "Holes and outlines are cut as a continuous ramp, this much deeper each lap.", 0.2, 10, 0.1)}
+      </details>
+      <dl class="readout" data-live="fxinfo"></dl>
+      <ul class="kitfiles">${parts.filter(([, , c]) => c > 0).map(([id, name, c]) => `<li><b>${name}${c > 1 ? ` × ${c}` : ""}</b>
+        <button class="btn small" data-fx="${id}">↓ G-code</button><button class="btn small ghost" data-fxsvg="${id}">SVG</button></li>`).join("")}</ul>
+      <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
+      <div data-live="fxwarns"></div>
+    </div>
+    <div class="sec"><h3>2 · Set up the base board <span>drawn to scale</span></h3>
+      <ol class="figs big" data-live="fxsteps"></ol>
+    </div>`;
+}
+
+function downloadFixtureSvg(id: PartId) {
+  const f = fxSettings(), def = partDefs(f, f.tool / 2)[id], loops = outlines(f)[id];
+  const w = def.x1 - def.x0, h = def.y1 - def.y0;
+  const d = loops.map((l) => { let s = ""; for (let i = 0; i < l.length; i += 2) s += `${i ? "L" : "M"}${fmt(l[i] - def.x0, 3)} ${fmt(def.y1 - l[i + 1], 3)}`; return s + "Z"; }).join("");
+  download(new Blob([`<?xml version="1.0" encoding="UTF-8"?>
+<!-- Kundekar workholding kit: ${def.name}. Units mm. Cut through ${fmt(f.thick)} mm sheet; bolt holes ${fmt(BOLTS[f.bolt].clear)} mm${cbDepth(f) ? `, counterbored to ${fmt(BOLTS[f.bolt].head + 1)} mm x ${fmt(cbDepth(f))} mm deep` : ""}. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(w, 3)}mm" height="${fmt(h, 3)}mm" viewBox="0 0 ${fmt(w, 3)} ${fmt(h, 3)}">
+  <path fill="#000" fill-rule="evenodd" d="${d}"/>
+</svg>
+`], { type: "image/svg+xml" }), `kundekar-kit-${id}.svg`);
+}
+
+async function downloadFixture(id: PartId, btn: HTMLButtonElement) {
+  const f = fxSettings(), s = P.settings;
+  const count = id === "corner" ? 1 : id === "side" ? f.sides : f.clamps;
+  const warn = fxWarnings().find((w) => w.includes("cutter"));
+  if (warn) { toast(warn); return; }
+  const key = JSON.stringify(["fx", id, count, f, s.rpm, s.safeZ, s.flavor]);
+  let files = gcodeCache.get(key);
+  if (!files) {
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = "Generating…";
+    const name = partDefs(f, f.tool / 2)[id].name;
+    const res = await runGcode({
+      id: ++gcodeSeq, op: "fixture", fixture: { part: id, count, s: f },
+      loops: [], stockW: 0, stockH: 0, v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill: null,
+      surf: { dia: s.surfDia, stepover: 0.4, stepdown: 1, feed: s.surfFeed, plunge: s.millPlunge },
+      rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
+      prefix: "kundekar-kit-", wood: "", title: `workholding kit - ${name}${count > 1 ? ` x ${count}` : ""}`, zeroNote: "",
+    });
+    btn.disabled = false; btn.textContent = label;
+    if (res.error || !res.files?.length) { toast("G-code failed: " + (res.error ?? "no output")); return; }
+    files = res.files;
+    gcodeCache.set(key, files);
+  }
+  download(new Blob([files[0].text], { type: "text/plain" }), files[0].name);
+  toast(`${files[0].name}: about ${Math.max(1, Math.round(files[0].seconds / 60))} min. Simulate it before running.`);
+}
+
+function openFigure(btn: HTMLElement) {
+  const dlg = document.createElement("dialog");
+  dlg.className = "figdlg";
+  const cap = btn.parentElement?.querySelector("span")?.innerHTML ?? "";
+  dlg.innerHTML = `<div class="dlg-head"><h2>Drawing</h2><button class="btn ghost small" data-close>Close</button></div>
+    <div class="dlg-body"><div class="figbig">${btn.innerHTML}</div>${cap ? `<p>${cap}</p>` : ""}</div>`;
+  document.body.append(dlg);
+  dlg.showModal();
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { const t = e.target as HTMLElement; if (t === dlg || t.closest("[data-close]")) dlg.close(); });
 }
 
 // ---- G-code downloads (generated in their own worker, cached per result and settings)
@@ -934,6 +1088,10 @@ function refreshLive() {
     <dt>Narrowest region the bit can hold</dt><dd class="big">${fmt(d.minFeatureFine, 1)} mm</dd>`);
 
   set("section", sectionSvg(d));
+  if (P.step === "fixing") {
+    const fl = fixingLive();
+    set("fxkit", fl.kit); set("fxinfo", fl.info); set("fxsteps", fl.steps); set("fxwarns", fl.warns);
+  }
 
   if (work) {
     set("hOut", `${fmt(work.hMm, 1)} mm`);
@@ -1635,6 +1793,14 @@ function bindPanel() {
     if (dl) { downloadRoundFile(dl); return; }
     const nc = t.closest<HTMLElement>("[data-nc]")?.dataset.nc;
     if (nc) { downloadGcode(nc, t.closest<HTMLButtonElement>("[data-nc]")!); return; }
+    const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
+    if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
+    const fxs = t.closest<HTMLElement>("[data-fxsvg]")?.dataset.fxsvg as PartId | undefined;
+    if (fxs) { downloadFixtureSvg(fxs); return; }
+    const fxb = t.closest<HTMLElement>("[data-fxbolt]")?.dataset.fxbolt;
+    if (fxb) { P.settings.fxBolt = Number(fxb); touch(false); renderPanel(); return; }
+    const figb = t.closest<HTMLElement>("[data-fig]");
+    if (figb) { openFigure(figb); return; }
     const mt = t.closest<HTMLElement>("[data-masktool]")?.dataset.masktool as "keep" | "cut" | undefined;
     if (mt) { maskTool = maskTool === mt ? null : mt; view = "original"; renderPanel(); renderStage(); return; }
     const tl = t.closest<HTMLElement>("[data-tool]")?.dataset.tool as Tool | undefined;
@@ -1886,11 +2052,13 @@ function setSetting(key: NumericSetting, v: number) {
     vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
+    fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
+    fxSide: [0, 6], fxClamp: [0, 8],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);
   if (key === "widthMm" || key === "heightMm" || key === "marginMm") { sizeChanged(false); return; }
-  else touch(true);
+  else touch(!key.startsWith("fx") && key !== "cureHours" && key !== "safeZ");
   refreshLive();
 }
 

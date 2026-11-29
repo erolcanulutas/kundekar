@@ -41,6 +41,16 @@ export interface MachineSettings {
   surfStepover: number; // % of diameter
   safeZ: number;
   flavor: "mach3" | "generic";
+  // Workholding kit (corner stop, side stops, offset clamps) cut from sheet stock
+  fxThick: number;
+  fxPitch: number; // spoilboard hole grid
+  fxBolt: number; // M5 / M6 / M8
+  fxTool: number;
+  fxFeed: number;
+  fxPlunge: number;
+  fxStepdown: number;
+  fxSide: number; // how many side stops
+  fxClamp: number; // how many offset clamps
 }
 
 export type NumericSetting = { [K in keyof MachineSettings]: MachineSettings[K] extends number ? K : never }[keyof MachineSettings];
@@ -80,6 +90,15 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   surfStepover: 40,
   safeZ: 5,
   flavor: "mach3",
+  fxThick: 12,
+  fxPitch: 50,
+  fxBolt: 6,
+  fxTool: 3.175,
+  fxFeed: 1000,
+  fxPlunge: 300,
+  fxStepdown: 2,
+  fxSide: 2,
+  fxClamp: 4,
 };
 
 export const SIZE_PRESETS: { label: string; widthMm: number; heightMm: number }[] = [
