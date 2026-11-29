@@ -958,18 +958,19 @@ const THIN_MM = 6;
  * its top (else the lowest one), plus side stops and clamps unless the board is thin (taped).
  * h = how high the tallest of them stands, from the spoilboard.
  */
-function holdFor(T: number): { corner: number; clamps: number; h: number; taped: boolean } {
+function holdFor(T: number): { corner: number; clamps: number; h: number; taped: boolean; inSet: boolean } {
   const f = fxSettings(), items = kitItems(f);
   const corners = items.filter((x) => x.id === "corner").map((x) => x.s.thick);
   if (!corners.length) corners.push(f.thick);
   const fit = corners.filter((t) => t <= T - 1);
-  // a thin board with no low stop in the set: the one the Thin boards section recommends
-  const corner = fit.length ? Math.max(...fit) : T < THIN_MM ? lowStop(T) : Math.min(...corners);
+  // No stop in the set stays under the board: never use a taller one; the drawings show the
+  // recommended one (thin boards: the Thin boards height, else 1 mm under the top) and step 6 offers it.
+  const corner = fit.length ? Math.max(...fit) : T < THIN_MM ? lowStop(T) : Math.floor(T - 1);
   // A low corner stop means tape, not clamps: thin boards would bow, and a clamp can't press
   // a board into a stop lower than its own push.
   const taped = T < THIN_MM || corner < THIN_MM;
   const clamps = taped ? 0 : Math.max(0, ...items.filter((x) => x.id !== "corner").map((x) => x.s.thick));
-  return { corner, clamps, h: Math.max(corner, clamps), taped };
+  return { corner, clamps, h: Math.max(corner, clamps), taped, inSet: fit.length > 0 };
 }
 
 /** The parts that hold a board of thickness T, the corner stop first; just that stop when the board is taped. */
@@ -1007,6 +1008,8 @@ function fxWarnings(): string[] {
   if (!cbd) w.push(`A ${fmt(f.thick)} mm sheet is too thin to sink the bolt heads; they stand ${fmt(pk.need - 0.5)} mm proud.`);
   else if (cbd < pk.need - 0.01) w.push(`The pockets can only go ${fmt(cbd)} mm deep in a ${fmt(f.thick)} mm sheet (5 mm stays under the head), so the heads stand ${fmt(pk.need - cbd)} mm proud. Use a thicker sheet${f.washer ? " or leave the washers out" : ""} if bits or clamps pass over them.`);
   const items = kitItems(f);
+  const hb = holdFor(P.base.thickness);
+  if (!hb.inSet) w.push(`No corner stop in the set is lower than the ${fmt(P.base.thickness)} mm ${P.base.name}: a stop taller than the board would be in the cutter's way. The drawings show a ${fmt(hb.corner)} mm one; add it to the set (button above the set list).`);
   for (const it of items.filter((x) => x.id === "cam" && 2 * camDims(x.s).e < f.pitch)) {
     const [a, c] = clampReach("cam", it.s);
     w.push(`Cams with a ⌀${fmt(it.s.camDia, 0)} mm lobe reach ${fmt(a, 0)}–${fmt(c, 0)} mm from a hole, less than the ${fmt(f.pitch, 0)} mm grid: on some boards no hole is in reach. A lobe of at least ${fmt(f.pitch + 2 * (pocket(f).dia / 2 + 6), 0)} mm always reaches.`);
@@ -1149,6 +1152,7 @@ function renderFixing(): string {
         ${numField("fxStepdown", "Depth per lap", "Holes and outlines are cut as a continuous ramp, this much deeper each lap.", 0.2, 10, 0.1)}
       </details>
       <dl class="readout" data-live="fxinfo"></dl>
+      ${(() => { const hb = holdFor(P.base.thickness); return hb.inSet ? "" : `<p class="hint"><button class="btn small" data-fxthin="${hb.corner}">+ Add a ${fmt(hb.corner)} mm corner stop</button> lower than the ${fmt(P.base.thickness)} mm ${esc(P.base.name)}, so it stays out of the cutter's way.</p>`; })()}
       <div class="setbox"><h4>The set <span>${entries.reduce((a, e) => a + e.count, 0)} parts</span></h4>${setList}</div>
       <div class="kitset"><h4>Cut the set</h4><div data-live="fxsheet"></div></div>
       <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
