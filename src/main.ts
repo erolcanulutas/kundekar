@@ -1032,6 +1032,28 @@ const fig = (svg: string, cap: string) => `<li><button class="figbtn" data-fig a
 let nestWorker: Worker | null = null;
 let nestSeq = 0;
 let nest: { key: string; sheets: Sheet[]; tries: number; area: number; running: boolean } | null = null;
+let oneSheet: { until: number } | null = null; // searching until the set fits on one sheet
+
+/**
+ * Could the set fit one sheet at all? The parts' own area (outlines, plus half the cutter gap
+ * around each) against the work area inside the margins; and one sheet holds one thickness only.
+ */
+function oneSheetPossible(f: FixtureSettings, items: KitItem[]): { ok: boolean; need: number; have: number } {
+  const [mw, mh] = kitArea(), mg = Math.max(f.tool + 5, f.border), gap = f.tool + 6;
+  const have = (mw - 2 * mg) * (mh - 2 * mg);
+  let need = 0;
+  for (const it of items) {
+    const loop = outlines(it.s)[it.id][0] ?? [];
+    let a = 0, per = 0;
+    for (let i = 0, n = loop.length / 2, k = n - 1; i < n; k = i++) {
+      a += loop[2 * k] * loop[2 * i + 1] - loop[2 * i] * loop[2 * k + 1];
+      per += Math.hypot(loop[2 * i] - loop[2 * k], loop[2 * i + 1] - loop[2 * k + 1]);
+    }
+    need += it.count * (Math.abs(a) / 2 + (per * gap) / 2);
+  }
+  const thick = new Set(items.map((it) => it.s.thick)).size;
+  return { ok: thick === 1 && need <= have, need, have };
+}
 
 function nestKey(f: FixtureSettings, items: KitItem[], mw: number, mh: number) {
   return JSON.stringify([items, { ...f, feed: 0, plunge: 0, stepdown: 0 }, mw, mh]); // feeds don't change the layout
@@ -1051,7 +1073,15 @@ function startNest(budgetMs: number) {
     const better = r.sheets.length && (!nest.sheets.length || r.sheets.length < nest.sheets.length || (r.sheets.length === nest.sheets.length && r.area < nest.area - 1e-6));
     if (better) { nest.sheets = r.sheets; nest.area = r.area; }
     nest.tries = baseTries + r.tries;
-    if (r.done) { nest.running = false; nestWorker?.terminate(); nestWorker = null; }
+    if (r.done) {
+      nest.running = false; nestWorker?.terminate(); nestWorker = null;
+      // "until one sheet": keep going with fresh seeds while the time lasts
+      if (oneSheet) {
+        if (nest.sheets.length === 1) { toast(`It fits on one sheet, after ${nest.tries} layouts.`); oneSheet = null; }
+        else if (Date.now() < oneSheet.until) { startNest(6000); return; }
+        else { toast(`No one-sheet layout found in ${nest.tries} layouts. Try again, make the parts smaller, or cut the set on two sheets.`); oneSheet = null; }
+      }
+    }
     if (P.step === "fixing" && !$("[data-fxset][data-busy]")) $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet));
   };
   nestWorker.postMessage({ id, items, s: f, maxW: mw, maxH: mh, budgetMs, seed: Math.floor(Math.random() * 2 ** 31) } satisfies NestRequest);
@@ -1084,8 +1114,15 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
       const cm2 = Math.round(sheets.reduce((a, sh) => a + sh.w * sh.h, 0) / 100);
       const status = nest?.running ? `<span class="busy">Searching on this computer: ${nest.tries} layouts tried</span>`
         : searched ? `Best of ${nest!.tries} layouts tried · ${cm2} cm² of sheet <button class="btn small ghost" data-fxnest>Search longer</button>` : "";
+      const thicks = new Set(items.map((it) => it.s.thick)).size, fit = oneSheetPossible(f, items);
+      const one = sheets.length <= 1 ? ""
+        : oneSheet ? `<p class="hint"><button class="btn small" data-fxone>Stop searching</button> Looking for a one-sheet layout, up to ${Math.max(0, Math.ceil((oneSheet.until - Date.now()) / 1000))} s more.</p>`
+        : thicks > 1 ? `<p class="hint">The set uses ${thicks} sheet thicknesses, so it needs at least ${thicks} sheets.</p>`
+        : !fit.ok ? `<p class="hint">One sheet can't hold it: the parts need about ${Math.round(fit.need / 100)} cm², the work area has ${Math.round(fit.have / 100)} cm² inside the margins.</p>`
+        : `<p class="hint"><button class="btn small" data-fxone>Search until it fits on one sheet</button> Keeps trying new layouts, up to 2 minutes.</p>`;
       return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, items)}</button>
         <p class="hint nest-status">${status}</p>
+        ${one}
         <p class="kp-files"><button class="btn primary small" data-fxset ${nest?.running ? "disabled" : ""}>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
         <p class="hint">${sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
     })(),
@@ -2268,6 +2305,12 @@ function bindPanel() {
     if (nc) { const b = t.closest<HTMLButtonElement>("[data-nc]")!; if (!stopIfBusy(b)) downloadGcode(nc, b); return; }
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
+    if (t.closest("[data-fxone]")) {
+      if (oneSheet) { oneSheet = null; nestWorker?.terminate(); nestWorker = null; if (nest) nest.running = false; }
+      else { oneSheet = { until: Date.now() + 120000 }; startNest(6000); }
+      $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet));
+      return;
+    }
     if (t.closest("[data-fxnest]")) { startNest(10000); $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet)); return; }
     const fxa = t.closest<HTMLElement>("[data-fxadd]")?.dataset.fxadd as PartId | undefined;
     if (fxa) {
