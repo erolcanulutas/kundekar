@@ -14,6 +14,7 @@ export interface Plug {
   w: number; // plug board size needed, mm (shape + margin on all sides)
   h: number;
   areaMm2: number;
+  at: [number, number]; // where the flipped plug board's corner lands on the base (base coords, y down)
 }
 
 export interface RoundShape {
@@ -81,18 +82,18 @@ function fillLaterHoles(mask: Uint8Array, labels: Uint8Array, w: number, h: numb
 }
 
 /** Plugs are cut face down: mirror left-right, then move to the plug board's corner. */
-function mirrorOntoBoard(loops: Float32Array[]): { loops: Float32Array[]; w: number; h: number } {
+function mirrorOntoBoard(loops: Float32Array[]): { loops: Float32Array[]; w: number; h: number; at: [number, number] } {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const l of loops) for (let i = 0; i < l.length; i += 2) {
     x0 = Math.min(x0, l[i]); x1 = Math.max(x1, l[i]);
     y0 = Math.min(y0, l[i + 1]); y1 = Math.max(y1, l[i + 1]);
   }
-  if (!loops.length) return { loops: [], w: 0, h: 0 };
+  if (!loops.length) return { loops: [], w: 0, h: 0, at: [0, 0] };
   const m = PLUG_MARGIN;
   const out = loops.map((l) => {
     const o = new Float32Array(l.length);
     for (let i = 0; i < l.length; i += 2) { o[i] = m + (x1 - l[i]); o[i + 1] = m + (l[i + 1] - y0); }
     return o;
   });
-  return { loops: out, w: x1 - x0 + 2 * m, h: y1 - y0 + 2 * m };
+  return { loops: out, w: x1 - x0 + 2 * m, h: y1 - y0 + 2 * m, at: [x0 - m, y0 - m] };
 }

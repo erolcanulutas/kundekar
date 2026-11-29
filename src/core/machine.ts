@@ -40,6 +40,9 @@ export interface MachineSettings {
   surfStepdown: number;
   surfStepover: number; // % of diameter
   safeZ: number;
+  zeroMode: number; // 0 = zero X/Y on the board's corner each time, 1 = machine coordinates of the corner stop (G10/G54)
+  zeroHoleX: number; // machine X/Y of the corner stop's corner bolt (its inner corner is 20 mm further in X and Y)
+  zeroHoleY: number;
   machineX: number; // the machine's work area, mm
   machineY: number;
   flavor: "mach3" | "generic";
@@ -99,6 +102,9 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   surfStepdown: 0.5,
   surfStepover: 40,
   safeZ: 5,
+  zeroMode: 0,
+  zeroHoleX: 0,
+  zeroHoleY: 0,
   machineX: 600,
   machineY: 400,
   flavor: "mach3",

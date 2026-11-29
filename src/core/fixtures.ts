@@ -274,8 +274,8 @@ export interface FixtureJob {
 export interface KitItem { id: PartId; count: number; s: FixtureSettings }
 
 /** The sizes that make one part different from another of the same kind. */
-export type SizeKey = "cornerLen" | "sideLen" | "camDia" | "camHandle" | "leverLen";
-export const SIZE_KEYS: Record<PartId, SizeKey[]> = { corner: ["cornerLen"], side: ["sideLen"], cam: ["camDia", "camHandle"], lever: ["leverLen"] };
+export type SizeKey = "cornerLen" | "sideLen" | "camDia" | "camHandle" | "leverLen" | "thick";
+export const SIZE_KEYS: Record<PartId, SizeKey[]> = { corner: ["cornerLen", "thick"], side: ["sideLen", "thick"], cam: ["camDia", "camHandle", "thick"], lever: ["leverLen", "thick"] };
 /** A saved line of the set. */
 export interface KitEntry { uid: string; id: PartId; size: Partial<Record<SizeKey, number>>; count: number }
 export const PART_NAMES: Record<PartId, string> = { corner: "Corner stop", side: "Side stop", cam: "Cam clamp", lever: "Lever clamp" };
@@ -283,9 +283,10 @@ export function sizeOf(id: PartId, s: FixtureSettings): Partial<Record<SizeKey, 
   return Object.fromEntries(SIZE_KEYS[id].map((k) => [k, s[k]]));
 }
 export function sizeLabel(id: PartId, size: Partial<Record<SizeKey, number>>): string {
-  if (id === "cam") return `lobe ⌀${size.camDia} mm, handle ${size.camHandle} mm`;
-  if (id === "corner") return `arms ${size.cornerLen} mm`;
-  return `${id === "side" ? size.sideLen : size.leverLen} mm long`;
+  const sheet = size.thick ? ` · ${size.thick} mm sheet` : "";
+  if (id === "cam") return `lobe ⌀${size.camDia} mm, handle ${size.camHandle} mm${sheet}`;
+  if (id === "corner") return `arms ${size.cornerLen} mm${sheet}`;
+  return `${id === "side" ? size.sideLen : size.leverLen} mm long${sheet}`;
 }
 export type Rot = 0 | 90 | 180 | 270;
 export interface Placement { item: number; id: PartId; x: number; y: number; rot: Rot } // the turned part's bbox corner at (x, y) on the sheet, y up
@@ -310,7 +311,7 @@ export function partFootprint(def: PartDef, pad: number, res = 0.5): number[] {
   const loops = iso(f, -1, -pad, false, 0.1);
   return loops.sort((a, b) => Math.abs(loopArea(b)) - Math.abs(loopArea(a)))[0] ?? [];
 }
-export interface Sheet { w: number; h: number; parts: Placement[] }
+export interface Sheet { w: number; h: number; thick: number; parts: Placement[] } // one sheet holds one thickness
 
 /** Space between parts and around the sheet edge. */
 export const kitGap = (s: FixtureSettings) => s.tool + 6;
@@ -323,21 +324,22 @@ export const kitMargin = (s: FixtureSettings) => s.tool + 5;
  */
 export function packKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH: number): Sheet[] {
   const gap = kitGap(s), mg = kitMargin(s);
-  const inst: { item: number; id: PartId; w: number; h: number; rot: Rot }[] = [];
+  const inst: { item: number; id: PartId; w: number; h: number; rot: Rot; t: number }[] = [];
   for (const [n, it] of items.entries()) for (let k = 0; k < it.count; k++) {
     const d = partDefs(it.s, it.s.tool / 2)[it.id];
     let w = d.x1 - d.x0, h = d.y1 - d.y0, rot: Rot = 0;
     if (w > maxW - 2 * mg && h <= maxW - 2 * mg) { [w, h] = [h, w]; rot = 90; }
-    inst.push({ item: n, id: it.id, w, h, rot });
+    inst.push({ item: n, id: it.id, w, h, rot, t: it.s.thick });
   }
-  inst.sort((a, b) => b.h - a.h || b.w - a.w);
+  inst.sort((a, b) => b.t - a.t || b.h - a.h || b.w - a.w);
   const sheets: Sheet[] = [];
   let cur: Sheet | null = null, x = 0, y = 0, shelfH = 0;
-  const open = () => { cur = { w: 0, h: 0, parts: [] }; sheets.push(cur); x = mg; y = mg; shelfH = 0; };
+  let curT = NaN;
+  const open = (t: number) => { cur = { w: 0, h: 0, thick: t, parts: [] }; sheets.push(cur); x = mg; y = mg; shelfH = 0; curT = t; };
   for (const p of inst) {
-    if (!cur) open();
+    if (!cur || p.t !== curT) open(p.t);
     if (x + p.w + mg > maxW && x > mg) { x = mg; y += shelfH + gap; shelfH = 0; } // next shelf
-    if (y + p.h + mg > maxH && y > mg) { open(); } // next sheet
+    if (y + p.h + mg > maxH && y > mg) { open(p.t); } // next sheet
     const sh = cur!;
     sh.parts.push({ item: p.item, id: p.id, x, y, rot: p.rot });
     sh.w = Math.max(sh.w, x + p.w + mg); sh.h = Math.max(sh.h, y + p.h + mg);
@@ -351,6 +353,7 @@ interface Prepared {
   holes: number[][]; holeStart: number[]; // tool loops inside holes, and the Z each starts at
   outer: number[]; outerFloor: number[]; // resampled outer loop and the lowest Z per point (tabs)
   cbLevels: number[][][];
+  cbd: number; // pocket depth of this part's sheet
   tabs: number;
 }
 
@@ -405,15 +408,14 @@ function preparePart(id: PartId, s: FixtureSettings): Prepared {
     if (best >= 0) centres.push(arc[best]);
   }
   const outerFloor = arc.map((a) => (centres.some((c) => Math.min(Math.abs(a - c), per - Math.abs(a - c)) <= tabLen / 2) ? tabTop : -Infinity));
-  return { def, holes, holeStart, outer: op, outerFloor, cbLevels, tabs: centres.length };
+  return { def, holes, holeStart, outer: op, outerFloor, cbLevels, cbd, tabs: centres.length };
 }
 
 /** Toolpaths for one sheet of the kit: counterbores, then holes, then every outline (parts stay put until last). */
 export function sheetToolpaths(sheet: Sheet, items: KitItem[], s: FixtureSettings): FixtureJob {
   const prep = new Map<number, Prepared>();
   for (const p of sheet.parts) if (!prep.has(p.item)) prep.set(p.item, preparePart(p.id, items[p.item].s));
-  const zEnd = -(s.thick + 0.2); // 0.2 mm into the spoilboard so parts come free
-  const cbd = cbDepth(s);
+  const zEnd = -(sheet.thick + 0.2); // 0.2 mm into the spoilboard so parts come free
   const H = sheet.h;
   const mapper = (pl: Placement) => {
     const at = placer(prep.get(pl.item)!.def, pl);
@@ -424,12 +426,14 @@ export function sheetToolpaths(sheet: Sheet, items: KitItem[], s: FixtureSetting
     };
   };
   const cuts: Cut[] = [];
+  const cbd = Math.max(0, ...[...prep.values()].map((p) => p.cbd));
   if (cbd > 0) {
     const passes = Math.max(1, Math.ceil(cbd / s.stepdown - 1e-9));
     for (let k = 1; k <= passes; k++) {
-      const z = -(cbd * k) / passes;
       for (const pl of sheet.parts) {
         const pr = prep.get(pl.item)!, map = mapper(pl);
+        if (pr.cbd <= 0) continue;
+        const z = -Math.min(pr.cbd, (cbd * k) / passes);
         for (const level of pr.cbLevels) cuts.push({ z, paths: level.map(map), closed: true });
       }
     }

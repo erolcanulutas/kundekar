@@ -1,0 +1,588 @@
+// 3D workshop view: the spoilboard, the kit, the boards and the spindle, with one
+// short animation per workshop step. Loaded only on the Fixing and Rounds steps.
+//
+// World frame: X = plan x (right), Y = up (mm above the spoilboard), Z = -plan y,
+// with plan X0 Y0 = the board's corner in the corner stop.
+
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+
+// ---- what the page hands over
+
+export interface Part3D {
+  id: "corner" | "side" | "cam" | "lever";
+  loops: number[][]; // outline in the part's own frame, y up (outer first, then holes)
+  thick: number;
+  x: number; y: number; rot: number; // placement on the spoilboard (plan, degrees)
+  bolts: [number, number][]; // plan
+  pivot?: [number, number]; // cams turn about this (plan)
+}
+export interface Board3D { w: number; h: number; t: number; color: string }
+
+export interface FixingStory {
+  kind: "fixing";
+  pitch: number;
+  board: Board3D;
+  parts: Part3D[];
+  thin: boolean; // tape instead of clamps
+}
+
+export interface RoundStory {
+  kind: "round";
+  pitch: number;
+  base: Board3D;
+  baseParts: Part3D[];
+  baseThin: boolean;
+  pocket: Float32Array[]; // base board coords, y down
+  depth: number; // pocket depth
+  zTop: number; // the base's current top below its original top (surfacing so far), mm
+  surface: number; // removed by this round's surfacing
+  plug: { board: Board3D; loops: Float32Array[]; parts: Part3D[]; thin: boolean; at: [number, number]; depth: number } | null; // at: where the flipped plug board's corner lands on the base (base coords, y down)
+  mill: boolean;
+  vAngle: number;
+}
+
+export type Story = FixingStory | RoundStory;
+
+export interface StepInfo { title: string; caption: string }
+
+// ---- helpers
+
+const TAU = Math.PI * 2;
+const ease = (p: number) => (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2);
+const seg = (p: number, a: number, b: number) => Math.min(1, Math.max(0, (p - a) / (b - a)));
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+function loopArea(l: ArrayLike<number>) {
+  let a = 0;
+  for (let i = 0, n = l.length / 2, k = n - 1; i < n; k = i++) a += l[2 * k] * l[2 * i + 1] - l[2 * i] * l[2 * k + 1];
+  return a / 2;
+}
+function inside(l: ArrayLike<number>, x: number, y: number) {
+  let c = false;
+  for (let i = 0, n = l.length / 2, j = n - 1; i < n; j = i++) {
+    const xi = l[2 * i], yi = l[2 * i + 1], xj = l[2 * j], yj = l[2 * j + 1];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+
+/** Even-odd loops (plan, y up) -> THREE shapes with holes, nesting found by containment. */
+function shapesOf(loops: ArrayLike<number>[], step = 1): THREE.Shape[] {
+  const L = loops.filter((l) => l.length >= 6);
+  const depth = L.map((l, i) => L.reduce((d, m, j) => (j !== i && inside(m, l[0], l[1]) ? d + 1 : d), 0));
+  const toPts = (l: ArrayLike<number>, wantCCW: boolean) => {
+    const pts: THREE.Vector2[] = [];
+    for (let i = 0; i < l.length; i += 2 * step) pts.push(new THREE.Vector2(l[i], l[i + 1]));
+    if ((loopArea(l) > 0) !== wantCCW) pts.reverse();
+    return pts;
+  };
+  const shapes: { s: THREE.Shape; i: number }[] = [];
+  L.forEach((l, i) => { if (depth[i] % 2 === 0) shapes.push({ s: new THREE.Shape(toPts(l, true)), i }); });
+  L.forEach((l, i) => {
+    if (depth[i] % 2 === 0) return;
+    // the smallest even-depth loop that contains it
+    let best = -1, ba = Infinity;
+    shapes.forEach((sh, k) => { const a = Math.abs(loopArea(L[sh.i])); if (a < ba && inside(L[sh.i], l[0], l[1])) { ba = a; best = k; } });
+    if (best >= 0) shapes[best].s.holes.push(new THREE.Path(toPts(l, false)));
+  });
+  return shapes.map((x) => x.s);
+}
+
+/** Board coords (y down, origin top-left) -> plan (y up, origin bottom-left). */
+const toPlan = (loops: ArrayLike<number>[], h: number, dx = 0, dy = 0) => loops.map((l) => {
+  const o: number[] = [];
+  for (let i = 0; i < l.length; i += 2) o.push(l[i] + dx, h - l[i + 1] + dy);
+  return o;
+});
+
+function simplifyStride(loops: number[][], maxPts: number) {
+  const total = loops.reduce((a, l) => a + l.length / 2, 0);
+  return Math.max(1, Math.ceil(total / maxPts));
+}
+
+// ---- the viewer
+
+export interface Viewer {
+  show(story: Story): StepInfo[];
+  goto(step: number, play: boolean): void;
+  play(): void;
+  pause(): void;
+  playing(): boolean;
+  step(): number;
+  onChange(fn: () => void): void;
+  dispose(): void;
+}
+
+interface Step { title: string; caption: string; dur: number; run: (p: number) => void }
+
+export function createViewer(host: HTMLElement): Viewer {
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  host.append(renderer.domElement);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color("#2a231c");
+  const camera = new THREE.PerspectiveCamera(35, 1, 5, 20000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.maxPolarAngle = Math.PI * 0.49;
+  scene.add(new THREE.HemisphereLight("#fff6e8", "#3a2f25", 1.4));
+  const sun = new THREE.DirectionalLight("#ffffff", 2.2);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  scene.add(sun, sun.target);
+
+  let world = new THREE.Group();
+  scene.add(world);
+  let steps: Step[] = [];
+  let cur = 0, t = 0, running = false, last = 0, raf = 0, auto = false;
+  let reset: () => void = () => {};
+  const listeners: (() => void)[] = [];
+  const changed = () => listeners.forEach((f) => f());
+
+  const resize = () => {
+    const w = host.clientWidth, h = host.clientHeight;
+    if (!w || !h) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+  const ro = new ResizeObserver(resize);
+  ro.observe(host);
+
+  const apply = (k: number, p: number) => {
+    reset();
+    for (let j = 0; j < k; j++) steps[j].run(1);
+    if (steps[k]) steps[k].run(p);
+  };
+
+  const frame = (now: number) => {
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (running && steps[cur]) {
+      t += dt / steps[cur].dur;
+      if (t >= 1) {
+        t = 1;
+        apply(cur, 1);
+        if (auto && cur < steps.length - 1) { cur++; t = 0; changed(); }
+        else { running = false; changed(); }
+      } else apply(cur, ease(t));
+    }
+    controls.update();
+    renderer.render(scene, camera);
+  };
+  raf = requestAnimationFrame((n) => { last = n; frame(n); });
+
+  // ---- materials and builders
+  const mat = (color: string, o: Partial<THREE.MeshStandardMaterialParameters> = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.8, metalness: 0, ...o });
+  const KIT = mat("#9fc7bf", { roughness: 0.7 });
+  const STEEL = mat("#9aa0a6", { roughness: 0.35, metalness: 0.8 });
+  const DARK = mat("#1b1612");
+  const BLUE = mat("#4f86c6", { roughness: 0.9 });
+
+  function boxAt(w: number, h: number, d: number, m: THREE.Material) {
+    const g = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+    g.castShadow = g.receiveShadow = true;
+    return g;
+  }
+
+  function spoilboard(x0: number, y0: number, x1: number, y1: number, pitch: number) {
+    const g = new THREE.Group();
+    const top = boxAt(x1 - x0, 18, y1 - y0, mat("#b89d76"));
+    top.position.set((x0 + x1) / 2, -9, -(y0 + y1) / 2);
+    g.add(top);
+    const holes: THREE.Vector3[] = [];
+    const g0 = -20;
+    for (let x = g0 + pitch * Math.ceil((x0 + 8 - g0) / pitch); x < x1 - 8; x += pitch)
+      for (let y = g0 + pitch * Math.ceil((y0 + 8 - g0) / pitch); y < y1 - 8; y += pitch) holes.push(new THREE.Vector3(x, 0.05, -y));
+    const disc = new THREE.CircleGeometry(4, 20).rotateX(-Math.PI / 2);
+    const inst = new THREE.InstancedMesh(disc, DARK, holes.length);
+    holes.forEach((p, i) => inst.setMatrixAt(i, new THREE.Matrix4().makeTranslation(p.x, p.y, p.z)));
+    g.add(inst);
+    return g;
+  }
+
+  function partMesh(p: Part3D) {
+    const geo = new THREE.ExtrudeGeometry(shapesOf(p.loops), { depth: p.thick, bevelEnabled: false, curveSegments: 4 });
+    geo.rotateX(-Math.PI / 2); // shape plane -> XZ, extrusion -> +Y
+    const m = new THREE.Mesh(geo, KIT);
+    m.castShadow = m.receiveShadow = true;
+    const g = new THREE.Group();
+    g.add(m);
+    g.position.set(p.x, 0, -p.y);
+    g.rotation.y = (p.rot * Math.PI) / 180;
+    return g;
+  }
+
+  function bolt(x: number, y: number, h: number) {
+    const g = new THREE.Group();
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(5, 5, 6, 16), STEEL);
+    head.castShadow = true;
+    head.position.y = 3;
+    const hex = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 0.6, 6), DARK);
+    hex.position.y = 6.05;
+    g.add(head, hex);
+    g.position.set(x, h, -y);
+    return g;
+  }
+
+  function boardMesh(b: Board3D) {
+    const m = boxAt(b.w, b.t, b.h, mat(b.color));
+    m.position.set(b.w / 2, b.t / 2, -b.h / 2);
+    const g = new THREE.Group();
+    g.add(m);
+    return g;
+  }
+
+  /** Spindle with its tip at the group's origin. */
+  function spindle(bit: "end" | "v" | "surf") {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(26, 26, 110, 32), mat("#d9dcdf", { metalness: 0.5, roughness: 0.4 }));
+    const nut = new THREE.Mesh(new THREE.CylinderGeometry(13, 15, 12, 6), STEEL);
+    const rot = new THREE.Group();
+    let cutter: THREE.Mesh, len = 22;
+    if (bit === "v") { cutter = new THREE.Mesh(new THREE.ConeGeometry(3.2, 6.4, 24), STEEL); cutter.rotation.x = Math.PI; cutter.position.y = 3.2; len = 22; }
+    else if (bit === "surf") { cutter = new THREE.Mesh(new THREE.CylinderGeometry(11, 11, 6, 32), STEEL); cutter.position.y = 3; len = 16; }
+    else { cutter = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 18, 16), STEEL); cutter.position.y = 9; }
+    const shank = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, len, 12), STEEL);
+    shank.position.y = len / 2 + (bit === "end" ? 6 : 6);
+    rot.add(cutter, shank);
+    nut.position.y = len + 12;
+    body.position.y = len + 18 + 55;
+    g.add(rot, nut, body);
+    g.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    g.userData.rot = rot;
+    return g;
+  }
+
+  function flatShape(loops: number[][], color: string, y: number, step = 1) {
+    const geo = new THREE.ShapeGeometry(shapesOf(loops, step));
+    geo.rotateX(-Math.PI / 2);
+    const m = new THREE.Mesh(geo, mat(color, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    m.position.y = y;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  /** A tool path (plan loops) as a line that can be drawn progressively, and the point at a fraction of it. */
+  function pathTrack(loops: number[][], y: number, color: string) {
+    const stride = simplifyStride(loops, 3000);
+    const pts: THREE.Vector3[] = [], cum: number[] = [];
+    let len = 0;
+    for (const l of loops) {
+      const n = l.length / 2;
+      for (let k = 0; k <= n; k += stride) {
+        const i = (k % n) * 2;
+        const v = new THREE.Vector3(l[i], y, -l[i + 1]);
+        if (pts.length) len += v.distanceTo(pts[pts.length - 1]);
+        pts.push(v); cum.push(len);
+      }
+    }
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color }));
+    const at = (p: number) => {
+      const target = p * len;
+      let i = cum.findIndex((c) => c >= target);
+      if (i < 0) i = pts.length - 1;
+      line.geometry.setDrawRange(0, Math.max(0, i + 1));
+      return pts[Math.max(0, i)] ?? new THREE.Vector3();
+    };
+    return { line, at, empty: !pts.length };
+  }
+
+  function frameCamera(cx: number, cz: number, span: number) {
+    camera.position.set(cx + span * 0.55, span * 0.95, cz + span * 1.05);
+    controls.target.set(cx, 0, cz);
+    sun.position.set(cx + span * 0.6, span * 1.6, cz + span * 0.9);
+    sun.target.position.set(cx, 0, cz);
+    const sc = sun.shadow.camera as THREE.OrthographicCamera;
+    sc.left = sc.bottom = -span; sc.right = sc.top = span; sc.near = 1; sc.far = span * 5;
+    sc.updateProjectionMatrix();
+    controls.update();
+  }
+
+  // ---- stories
+
+  function holdParts(parts: Part3D[], showClamps: boolean) {
+    const g = new THREE.Group();
+    const items = parts.filter((p) => p.id === "corner" || showClamps).map((p) => {
+      const m = partMesh(p);
+      const bolts = p.bolts.map(([x, y]) => bolt(x, y, p.thick - 5));
+      g.add(m, ...bolts);
+      return { p, m, bolts, rot0: m.rotation.y, x0: m.position.x, z0: m.position.z };
+    });
+    return { g, items };
+  }
+
+  function fixing(s: FixingStory): Step[] {
+    const b = s.board;
+    let x1 = b.w + 120, y1 = b.h + 120;
+    for (const p of s.parts) for (const [bx, by] of p.bolts) { x1 = Math.max(x1, bx + 90); y1 = Math.max(y1, by + 90); }
+    world.add(spoilboard(-110, -110, x1, y1, s.pitch));
+    const hold = holdParts(s.parts, !s.thin);
+    world.add(hold.g);
+    const board = boardMesh(b);
+    world.add(board);
+    const tape = new THREE.Group();
+    if (s.thin) {
+      const t1 = boxAt(b.w - 4, 0.3, b.h - 4, BLUE); t1.position.set(b.w / 2, 0.15, -b.h / 2);
+      tape.add(t1);
+      for (let k = 0; k < 7; k++) {
+        const d = new THREE.Mesh(new THREE.SphereGeometry(2.2, 10, 6), mat("#e8d27a", { roughness: 0.2 }));
+        d.scale.y = 0.35; d.position.set(b.w * (0.2 + 0.6 * ((k * 0.37) % 1)), 0.5, -b.h * (0.2 + 0.6 * ((k * 0.61) % 1)));
+        tape.add(d);
+      }
+      world.add(tape);
+    }
+    const tool = spindle("end");
+    world.add(tool);
+    const corner = hold.items.find((i) => i.p.id === "corner")!;
+    const others = hold.items.filter((i) => i !== corner);
+    const tip0 = new THREE.Vector3(b.w * 0.6, b.t + 120, -b.h * 0.5);
+    frameCamera(b.w / 2, -b.h / 2, Math.max(b.w, b.h) + 160);
+
+    reset = () => {
+      corner.m.position.y = 140; corner.bolts.forEach((x) => { x.visible = false; });
+      for (const o of others) { o.m.visible = false; o.bolts.forEach((x) => { x.visible = false; }); }
+      board.visible = false; board.position.set(70, 0, -70);
+      tape.visible = false; tape.children.forEach((c, i) => { c.visible = i === 0; });
+      tool.position.copy(tip0); tool.visible = false;
+    };
+    const steps: Step[] = [
+      {
+        title: "Corner stop", caption: "Bolt the corner stop into the hole grid. It stays there for the whole project: every file starts from its inner corner.", dur: 2.6,
+        run: (p) => {
+          corner.m.position.y = 140 * (1 - seg(p, 0, 0.45));
+          corner.bolts.forEach((bo, k) => {
+            const q = seg(p, 0.45 + k * 0.12, 0.7 + k * 0.12);
+            bo.visible = q > 0;
+            bo.position.y = corner.p.thick - 5 + 30 * (1 - q);
+            bo.rotation.y = q * TAU * 3;
+          });
+        },
+      },
+    ];
+    if (s.thin) {
+      steps.push({
+        title: "Tape and CA", caption: "Thin board: blue tape on the spoilboard and on the board's back, a few drops of CA between. No clamps: they would bow it.", dur: 2.4,
+        run: (p) => {
+          tape.visible = true;
+          tape.children.forEach((c, i) => { c.visible = i === 0 ? p > 0 : seg(p, 0.35 + i * 0.07, 0.4 + i * 0.07) > 0; });
+          (tape.children[0] as THREE.Mesh).scale.x = Math.max(0.01, seg(p, 0, 0.35));
+        },
+      });
+    }
+    steps.push({
+      title: "Board in", caption: s.thin ? "Push the board into the corner stop and press it down for 30 s." : `Push the board into the corner until both edges touch the stop.`, dur: 2.2,
+      run: (p) => {
+        board.visible = true;
+        const a = seg(p, 0, 0.45), c = seg(p, 0.45, 1);
+        board.position.set(70 * (1 - c), (s.thin ? 0.6 : 0) + 60 * (1 - a), -70 * (1 - c));
+      },
+    });
+    if (!s.thin && others.length) {
+      steps.push({
+        title: "Stops and clamps", caption: "Bolt the side stops in line with the corner stop. Turn each cam clamp until its lobe presses the board, or slide each lever clamp in and swing it; then tighten.", dur: 3.4,
+        run: (p) => {
+          others.forEach((o, k) => {
+            const q = seg(p, (k / others.length) * 0.6, (k / others.length) * 0.6 + 0.4);
+            o.m.visible = q > 0;
+            o.m.position.y = 40 * (1 - seg(q, 0, 0.4));
+            const turn = seg(q, 0.4, 1);
+            if (o.p.id === "cam" && o.p.pivot) {
+              // turn about the bolt from 40 degrees short of pressing
+              const da = (-40 * (1 - turn) * Math.PI) / 180, [px, py] = o.p.pivot;
+              const dx = o.x0 - px, dz = o.z0 + py;
+              o.m.rotation.y = o.rot0 + da;
+              o.m.position.x = px + dx * Math.cos(da) + dz * Math.sin(da);
+              o.m.position.z = -py - dx * Math.sin(da) + dz * Math.cos(da);
+            } else if (o.p.id === "lever") {
+              const back = 18 * (1 - turn);
+              o.m.position.x = o.x0 - Math.cos(o.rot0) * back;
+              o.m.position.z = o.z0 + Math.sin(o.rot0) * back;
+            }
+            o.bolts.forEach((bo) => { bo.visible = turn > 0.5; bo.position.y = o.p.thick - 5 + 20 * (1 - seg(turn, 0.5, 1)); bo.rotation.y = turn * TAU * 2; });
+          });
+        },
+      });
+    }
+    steps.push({
+      title: "Zero", caption: "Jog to the stop's inner corner and zero X and Y there (or let the file set them from machine coordinates). Touch the board's top for Z.", dur: 3,
+      run: (p) => {
+        tool.visible = true;
+        const a = seg(p, 0, 0.55), c = seg(p, 0.55, 1);
+        tool.position.set(lerp(tip0.x, 0, a), lerp(tip0.y, b.t + 30, a) - 30 * c, lerp(tip0.z, 0, a));
+        (tool.userData.rot as THREE.Group).rotation.y = p * 40;
+      },
+    });
+    return steps;
+  }
+
+  function round(s: RoundStory): Step[] {
+    const b = s.base, pl = s.plug;
+    const topNow = b.t - s.zTop; // the base's top today
+    let x1 = b.w + 140 + (pl ? pl.board.w + 80 : 0), y1 = b.h + 140;
+    for (const p of s.baseParts) for (const [bx, by] of p.bolts) { x1 = Math.max(x1, bx + 90); y1 = Math.max(y1, by + 90); }
+    world.add(spoilboard(-110, -110, x1, y1, s.pitch));
+    const hold = holdParts(s.baseParts, !s.baseThin);
+    world.add(hold.g);
+    // base board, cut down to today's top, with the pocket drawn on it
+    const base = boardMesh({ ...b, t: topNow });
+    world.add(base);
+    const pocketPlan = toPlan(s.pocket, b.h);
+    const stride = simplifyStride(pocketPlan, 4000);
+    const pocketFill = flatShape(pocketPlan, "#2a211a", topNow + 0.05, stride);
+    const inlay = pl ? flatShape(pocketPlan, pl.board.color, topNow - s.surface + 0.06, stride) : null;
+    base.add(pocketFill);
+    if (inlay) base.add(inlay);
+    const clearTrack = pathTrack(pocketPlan, topNow + 0.1, "#6b5a48");
+    const vTrack = pathTrack(pocketPlan, topNow + 0.12, "#e8d27a");
+    base.add(clearTrack.line, vTrack.line);
+    const mill = spindle("end"), vbit = spindle("v"), surf = spindle("surf");
+    world.add(mill, vbit, surf);
+    const away = new THREE.Vector3(b.w * 0.5, topNow + 140, -b.h * 0.4);
+
+    // plug board: whole, then cut (backing + raised shapes)
+    const plugG = new THREE.Group();
+    let plugWhole: THREE.Group | null = null, plugCut: THREE.Group | null = null, plugTrack: ReturnType<typeof pathTrack> | null = null, backing: THREE.Mesh | null = null;
+    const plugHold = pl ? holdParts(pl.parts, !pl.thin) : null;
+    if (pl) {
+      plugWhole = boardMesh(pl.board);
+      plugCut = new THREE.Group();
+      backing = boxAt(pl.board.w, pl.board.t - pl.depth, pl.board.h, mat(pl.board.color));
+      backing.position.set(pl.board.w / 2, (pl.board.t - pl.depth) / 2, -pl.board.h / 2);
+      const plugPlan = toPlan(pl.loops, pl.board.h);
+      const raised = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf(plugPlan, simplifyStride(plugPlan, 4000)), { depth: pl.depth, bevelEnabled: false }).rotateX(-Math.PI / 2), mat(pl.board.color));
+      raised.position.y = pl.board.t - pl.depth;
+      raised.castShadow = true;
+      plugCut.add(backing, raised);
+      plugTrack = pathTrack(plugPlan, pl.board.t + 0.1, "#e8d27a");
+      plugWhole.add(plugTrack.line);
+      plugG.add(plugWhole, plugCut);
+      world.add(plugG);
+      world.add(plugHold!.g);
+    }
+    frameCamera(b.w / 2 + (pl ? 40 : 0), -b.h / 2, Math.max(b.w, b.h) + 200);
+    const baseAside = new THREE.Vector3(b.w + 160 + (pl ? pl.board.w : 0), 0, 0);
+    const park = (g: THREE.Object3D) => { g.visible = false; g.position.copy(away); };
+
+    reset = () => {
+      base.visible = true; base.position.set(70, 60, -70);
+      pocketFill.visible = false; if (inlay) inlay.visible = false;
+      clearTrack.at(0); vTrack.at(0); clearTrack.line.visible = vTrack.line.visible = false;
+      park(mill); park(vbit); park(surf);
+      hold.g.visible = true;
+      if (pl) {
+        plugG.visible = false; plugG.position.set(0, 0, 0); plugG.rotation.set(0, 0, 0);
+        plugWhole!.visible = true; plugCut!.visible = false; plugTrack!.at(0); plugTrack!.line.visible = false;
+        plugHold!.g.visible = false;
+        backing!.scale.y = 1; backing!.position.y = (pl.board.t - pl.depth) / 2;
+      }
+    };
+    const cutWith = (tool: THREE.Group, track: ReturnType<typeof pathTrack>, top: number, depth: number, p: number, offset = new THREE.Vector3()) => {
+      tool.visible = true;
+      const a = seg(p, 0, 0.12), c = seg(p, 0.12, 0.92), d = seg(p, 0.92, 1);
+      track.line.visible = c > 0;
+      const at = track.at(c).clone().add(offset);
+      const start = track.at(0.0001).clone().add(offset);
+      if (c <= 0) track.line.geometry.setDrawRange(0, 0);
+      const pos = c > 0 ? at : start;
+      tool.position.set(pos.x, (c > 0 ? top - depth : lerp(away.y, top + 2, a)) + 140 * d, pos.z);
+      (tool.userData.rot as THREE.Group).rotation.y = p * 300;
+    };
+    const steps: Step[] = [
+      {
+        title: "Base in", caption: s.baseThin ? "Tape the thin base down and push it into the corner stop." : "Clamp the base in the corner stop, the same way round as always.", dur: 2,
+        run: (p) => { const a = seg(p, 0, 0.5), c = seg(p, 0.5, 1); base.position.set(70 * (1 - c), 60 * (1 - a), -70 * (1 - c)); },
+      },
+    ];
+    if (s.mill && !clearTrack.empty) steps.push({
+      title: "Clear", caption: "End mill: clears the wide floors of the pocket.", dur: 4,
+      run: (p) => { cutWith(mill, clearTrack, topNow, s.depth, p); pocketFill.visible = p > 0.5; },
+    });
+    steps.push({
+      title: "V-carve", caption: `${s.vAngle}° V-bit: cuts the pocket walls. Re-touch Z after changing the bit.`, dur: 4.5,
+      run: (p) => { mill.visible = false; cutWith(vbit, vTrack, topNow, s.depth * 0.4, p); pocketFill.visible = true; },
+    });
+    if (pl) {
+      const o = new THREE.Vector3(0, 0, 0);
+      steps.push({
+        title: "Plug", caption: "Tape the plug board down anywhere, zero on its own corner; the plug files cut the plug, mirrored. The clearing runs to its edges, so no stops or clamps there.", dur: 5,
+        run: (p) => {
+          vbit.visible = false;
+          const a = seg(p, 0, 0.2);
+          base.position.set(baseAside.x * a, 0, 0); hold.g.visible = a < 0.5; plugHold!.g.visible = a >= 0.5;
+          plugG.visible = a > 0.2; plugG.position.set(0, 40 * (1 - seg(p, 0.15, 0.25)), 0);
+          const c = seg(p, 0.25, 0.95);
+          cutWith(vbit, plugTrack!, pl.board.t, pl.depth * 0.5, c, o);
+          if (p >= 0.95) { plugWhole!.visible = false; plugCut!.visible = true; vbit.visible = false; }
+        },
+      });
+      steps.push({
+        title: "Glue", caption: "Glue the pocket walls, flip the plug board face down and press it in. Clamp and let it cure.", dur: 4,
+        run: (p) => {
+          vbit.visible = false; plugWhole!.visible = false; plugCut!.visible = true; plugHold!.g.visible = false;
+          const back = seg(p, 0, 0.25);
+          base.position.set(baseAside.x * (1 - back), 0, 0); hold.g.visible = back > 0.5;
+          // lift, flip about the plan-y axis (world Z) around the board's centre, land on the pocket
+          const lift = seg(p, 0.25, 0.45), flip = seg(p, 0.45, 0.75), land = seg(p, 0.75, 1);
+          const W = pl.board.w, T = pl.board.t, th = Math.PI * flip, cx = W / 2, cy = T / 2;
+          let px = cx - (cx * Math.cos(th) - cy * Math.sin(th));
+          let py = 90 * lift + cy - (cx * Math.sin(th) + cy * Math.cos(th));
+          let pz = 0;
+          if (land > 0) {
+            // the mirrored plug lands where its shapes meet the pocket: corner at pl.at (base coords, y down)
+            const tx = pl.at[0] + W, ty = topNow + T - pl.depth, tz = -(b.h - pl.at[1] - pl.board.h);
+            px = lerp(px, tx, land); py = lerp(py, ty, land); pz = lerp(0, tz, land);
+          }
+          plugG.rotation.z = th;
+          plugG.position.set(px, py, pz);
+        },
+      });
+    }
+    steps.push({
+      title: "Surface", caption: `Surfacing bit: takes the plug board's excess and ${s.surface} mm of the base. The inlay comes out flush.`, dur: 5,
+      run: (p) => {
+        vbit.visible = false; mill.visible = false; hold.g.visible = true;
+        if (pl) {
+          // the backing is planed away from the top down; its face on the base (local y = T - depth) stays
+          const k = Math.max(0.001, 1 - seg(p, 0.1, 0.9)), hb = pl.board.t - pl.depth;
+          backing!.scale.y = k; backing!.position.y = hb - (hb * k) / 2;
+        }
+        if (pl && p >= 0.9) { plugG.visible = false; pocketFill.visible = false; inlay!.visible = true; }
+        surf.visible = p < 0.97;
+        const rows = 6, q = seg(p, 0.05, 0.95), r = Math.min(rows - 1, Math.floor(q * rows)), f = q * rows - r;
+        const x = r % 2 ? lerp(b.w + 15, -15, f) : lerp(-15, b.w + 15, f);
+        surf.position.set(x, topNow - s.surface + (p < 0.05 ? 60 * (1 - p / 0.05) : 0), -b.h * (r + 0.5) / rows);
+        (surf.userData.rot as THREE.Group).rotation.y = p * 300;
+      },
+    });
+    return steps;
+  }
+
+  return {
+    show(story) {
+      running = false; auto = false;
+      scene.remove(world);
+      world.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
+      world = new THREE.Group();
+      scene.add(world);
+      steps = story.kind === "fixing" ? fixing(story) : round(story);
+      cur = 0; t = 0;
+      apply(0, 0);
+      resize();
+      return steps.map((s) => ({ title: s.title, caption: s.caption }));
+    },
+    goto(k, play) { cur = Math.max(0, Math.min(steps.length - 1, k)); t = 0; apply(cur, 0); running = play; auto = false; changed(); },
+    play() { if (t >= 1) { t = 0; } if (!running && cur >= steps.length - 1 && t >= 1) cur = 0; running = true; auto = true; changed(); },
+    pause() { running = false; changed(); },
+    playing: () => running,
+    step: () => cur,
+    onChange(fn) { listeners.push(fn); },
+    dispose() { cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); renderer.dispose(); renderer.domElement.remove(); },
+  };
+}

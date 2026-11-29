@@ -4,7 +4,8 @@ import { writeGcode, type Flavor } from "./core/gcode";
 import { packKit, sheetToolpaths, type FixtureSettings, type KitItem, type Sheet } from "./core/fixtures";
 import { plugToolpaths, pocketToolpaths, surfacingToolpaths, type MillParams, type VParams } from "./core/toolpaths";
 
-export interface GcodeFile { name: string; text: string; seconds: number }
+/** hit: how far (mm) the cutter reaches past the stock's edge while below the fixtures' top; 0 = clear. */
+export interface GcodeFile { name: string; text: string; seconds: number; hit?: number }
 
 export interface GcodeRequest {
   id: number;
@@ -35,6 +36,8 @@ export interface GcodeRequest {
   wood: string;
   title: string;
   zeroNote: string;
+  fixtureTop?: number; // Z (in this file's frame) of the top of the corner stop and clamps around the stock
+  workOffset?: { x: number; y: number };
 }
 
 export interface GcodeResponse { id: number; files?: GcodeFile[]; error?: string }
@@ -46,26 +49,46 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
   const q = e.data;
   try {
     const files: GcodeFile[] = [];
-    const add = (name: string, tool: string, cuts: Parameters<typeof writeGcode>[0]["cuts"], feed: number, plunge: number, approachZ: number) => {
+    type Cuts = Parameters<typeof writeGcode>[0]["cuts"];
+    // how far the cutter (its radius at that Z) reaches past the stock's edge while below the fixtures' top
+    const edgeHit = (cuts: Cuts, radius: (z: number) => number) => {
+      const top = q.fixtureTop;
+      if (top === undefined) return 0;
+      let hit = 0;
+      for (const c of cuts) c.paths.forEach((p, pi) => {
+        const zs = c.zs?.[pi];
+        for (let k = 0; k < p.length; k += 2) {
+          const z = zs ? zs[k / 2] : c.z;
+          if (z >= top) continue;
+          const r = radius(z), x = p[k], y = p[k + 1];
+          hit = Math.max(hit, r - x, r - y, x + r - q.stockW, y + r - q.stockH);
+        }
+      });
+      return hit > 0.05 ? hit : 0;
+    };
+    const add = (name: string, tool: string, cuts: Cuts, feed: number, plunge: number, approachZ: number, radius: (z: number) => number) => {
       if (!cuts.length) return;
       const out = writeGcode({
         title: `Kundekar - ${q.title}`,
         notes: [`Tool: ${tool}`, q.zeroNote],
-        cuts, stockH: q.stockH, feed, plunge, rpm: q.rpm, safeZ: q.safeZ, approachZ, flavor: q.flavor,
+        cuts, stockH: q.stockH, feed, plunge, rpm: q.rpm, safeZ: q.safeZ, approachZ, flavor: q.flavor, workOffset: q.workOffset,
       });
       const lines = out.text.split("\n");
       lines.splice(1, 0, `(Estimated time about ${Math.max(1, Math.round(out.seconds / 60))} min)`);
-      files.push({ name: `${q.prefix}${name}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds });
+      files.push({ name: `${q.prefix}${name}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds, hit: edgeHit(cuts, radius) });
     };
+    const tan = Math.tan((q.v.angle / 2) * Math.PI / 180);
+    const vR = (zTop: number) => (z: number) => Math.max(0, zTop - z) * tan;
+    const millR = () => (q.mill ? q.mill.dia / 2 : 0);
     const vName = `V${q.v.angle}`, vTool = `${q.v.angle} deg V-bit`;
     if (q.op === "pocket") {
       const t = pocketToolpaths(q.loops, q.depth, q.v, q.mill, q.zTop);
-      if (q.mill) add(`1-pocket-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, q.zTop + 1);
-      add(`2-pocket-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, q.zTop + 1);
+      if (q.mill) add(`1-pocket-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, q.zTop + 1, millR);
+      add(`2-pocket-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, q.zTop + 1, vR(q.zTop));
     } else if (q.op === "plug") {
       const t = plugToolpaths(q.loops, q.stockW, q.stockH, q.startDepth, q.plugDepth, q.v, q.mill);
-      if (q.mill) add(`3-plug-${q.wood}-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, 1);
-      add(`4-plug-${q.wood}-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, 1);
+      if (q.mill) add(`3-plug-${q.wood}-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, 1, millR);
+      add(`4-plug-${q.wood}-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, 1, vR(0));
     } else if (q.op === "fixture") {
       // one file per sheet; the parts are packed into the work area
       const fx = q.fixture!;
@@ -79,17 +102,21 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
         const out = writeGcode({
           title: `Kundekar - ${q.title}${sheets.length > 1 ? ` - sheet ${k + 1} of ${sheets.length}` : ""}`,
           notes: [`Parts: ${list}.`, `Tool: ${mm(fx.s.tool)} mm flat end mill`,
-            `Stock: a ${mm(fx.s.thick)} mm sheet at least ${Math.ceil(job.sheetW)} x ${Math.ceil(job.sheetH)} mm on a sacrificial surface. Zero X0 Y0 at its bottom-left corner, Z0 on its top.`,
+            `Stock: a ${mm(sheet.thick)} mm sheet at least ${Math.ceil(job.sheetW)} x ${Math.ceil(job.sheetH)} mm on a sacrificial surface. Zero X0 Y0 at its bottom-left corner, Z0 on its top.`,
             `Cuts 0.2 mm into the surface below. ${job.tabs} tabs per part hold the parts: cut them with a knife and sand flush.`],
           cuts: job.cuts, stockH: job.sheetH, feed: fx.s.feed, plunge: fx.s.plunge, rpm: q.rpm, safeZ: q.safeZ, approachZ: 1, flavor: q.flavor,
         });
         const lines = out.text.split("\n");
         lines.splice(1, 0, `(Estimated time about ${Math.max(1, Math.round(out.seconds / 60))} min)`);
-        files.push({ name: `${q.prefix}${fx.name}${sheets.length > 1 ? `-sheet${k + 1}` : ""}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds });
+        const thicks = new Set(sheets.map((x) => x.thick));
+        files.push({ name: `${q.prefix}${fx.name}${thicks.size > 1 ? `-${mm(sheet.thick)}mm` : ""}${sheets.length > 1 ? `-sheet${k + 1}` : ""}.${ext(q.flavor)}`, text: lines.join("\n"), seconds: out.seconds });
       });
     } else {
-      const cuts = surfacingToolpaths(q.stockW, q.stockH, q.surf, q.zStart, q.zEnd);
-      add(`5-surface-${mm(q.surf.dia)}mm`, `${mm(q.surf.dia)} mm surfacing bit`, cuts, q.surf.feed, q.surf.plunge, q.zStart + 1);
+      // fixtures taller than the surfacing cut: keep the cutter 0.5 mm inside the board's edges
+      const inside = q.fixtureTop !== undefined && q.fixtureTop > q.zEnd;
+      const cuts = surfacingToolpaths(q.stockW, q.stockH, q.surf, q.zStart, q.zEnd, inside ? q.surf.dia / 2 + 0.5 : -1);
+      if (inside) q.zeroNote += " The corner stop and clamps stand above this cut, so the cutter stays 0.5 mm inside the board's edges: sand the thin lip there at the end.";
+      add(`5-surface-${mm(q.surf.dia)}mm`, `${mm(q.surf.dia)} mm surfacing bit`, cuts, q.surf.feed, q.surf.plunge, q.zStart + 1, () => q.surf.dia / 2);
     }
     (self as unknown as Worker).postMessage({ id: q.id, files } satisfies GcodeResponse);
   } catch (err) {

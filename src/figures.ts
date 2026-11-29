@@ -246,7 +246,7 @@ export function figSheets(sheets: Sheet[], items: KitItem[]): string {
       shapes.push(`<path d="${pathOf(outlines(is)[pl.id], tx)}" fill="${TURQ_S}" fill-rule="evenodd" stroke="${TURQ}" stroke-width="0.8"/>`);
     }
     shapes.push(`<circle cx="${n1(x)}" cy="0" r="5" fill="none" stroke="${RED}" stroke-width="1.2"/>`);
-    shapes.push(text(x, -(fsz + 3), `${sheets.length > 1 ? `Sheet ${k + 1}: ` : ""}${Math.ceil(sh.w)} × ${Math.ceil(sh.h)} mm`, fsz, `fill="${INK}" class="figlabel"`));
+    shapes.push(text(x, -(fsz + 3), `${sheets.length > 1 ? `Sheet ${k + 1}: ` : ""}${Math.ceil(sh.w)} × ${Math.ceil(sh.h)} × ${sh.thick} mm`, fsz, `fill="${INK}" class="figlabel"`));
     x += sh.w + gap; top = Math.max(top, sh.h);
   });
   const f = { x0: -6, y0: -(fsz * 1.5 + 6), x1: x - gap + 6, y1: top + 6 };
@@ -380,6 +380,41 @@ export function figSection(kind: SectionKind, baseColor: string, plugColor: stri
     g += plugBoard(31.5, true);
     g += `<path d="M10 -37H112" stroke="${RED}" stroke-width="0.8" stroke-dasharray="3 2"/>`;
     g += `<path d="M98 -40l12 -3v6Z" fill="${INK3}"/>`;
+  }
+  return g + "</svg>";
+}
+
+export type TapeStep = "spoil" | "back" | "ca" | "press" | "lift" | "carpet";
+
+/** Holding a thin board down with tape: one cross-section per step. */
+export function figTape(step: TapeStep, boardColor: string): string {
+  const f = { x0: 0, y0: 0, x1: 120, y1: 70 };
+  let g = svgOpen(f, "fig mini", `Thin board, tape: ${step}`);
+  const BLUE = "#4f86c6", CA = "#e8d27a";
+  const spoil = `<rect x="4" y="-22" width="112" height="16" fill="#c9b48f" stroke="${INK}" stroke-width="0.6"/>`;
+  const stop = `<rect x="4" y="-31" width="9" height="9" fill="${TURQ_S}" stroke="${TURQ}" stroke-width="0.6"/>`;
+  const tapeLow = `<rect x="16" y="-24" width="90" height="2" fill="${BLUE}"/>`;
+  const board = (y: number, tilt = 0) => `<g transform="rotate(${tilt} 16 ${-y})"><rect x="16" y="${-y - 6}" width="90" height="6" fill="${boardColor}" stroke="${INK}" stroke-width="0.6"/><rect x="16" y="${-y}" width="90" height="2" fill="${BLUE}"/></g>`;
+  const dots = [26, 44, 62, 80, 96].map((x) => `<ellipse cx="${x}" cy="-25.2" rx="3" ry="1.2" fill="${CA}"/>`).join("");
+  const label = (x: number, y: number, t: string, anchor = "start") => text(x, y, t, 5.5, `fill="${INK}" class="figlabel" text-anchor="${anchor}"`);
+  g += spoil + stop;
+  if (step === "spoil") {
+    g += tapeLow + label(60, 8, "blue tape on the spoilboard, rubbed flat", "middle");
+  } else if (step === "back") {
+    g += board(48) + label(60, 58, "blue tape on the board's back", "middle") + tapeLow;
+  } else if (step === "ca") {
+    g += tapeLow + dots + label(60, 34, "a few drops of CA on the tape", "middle");
+  } else if (step === "press") {
+    g += tapeLow + dots.replace(/ry="1.2"/g, 'ry="0.8"') + board(24.4);
+    g += arrow(60, 60, 60, 38, 1.2) + label(66, 50, "push into the corner, press 30 s");
+    g += arrow(30, 46, 18, 34, 1) + label(32, 47, "activator: sets at once");
+  } else if (step === "lift") {
+    g += tapeLow + board(26, -6);
+    g += `<path d="M112 -27l-22 4l1 3l22 -4Z" fill="#8a8f93" stroke="${INK}" stroke-width="0.5"/>`;
+    g += label(60, 50, "putty knife under the board, then peel the tape", "middle");
+  } else {
+    g += `<rect x="16" y="-26" width="90" height="4" fill="#e9e4d8" stroke="${INK3}" stroke-width="0.4" stroke-dasharray="2 1"/>` + board(30.4).replace(new RegExp(BLUE, "g"), "#e9e4d8");
+    g += arrow(60, 60, 60, 42, 1.2) + label(66, 52, "double-sided carpet tape, press hard");
   }
   return g + "</svg>";
 }

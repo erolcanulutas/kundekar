@@ -110,11 +110,14 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
 
   const layout = (order: number[], rotsFor: (n: number, k: number) => Rot[]): { sheets: Sheet[]; score: number } | null => {
     const sheets: Sheet[] = [];
-    let grid = new Grid(GW, GH), cur: Sheet = { w: 0, h: 0, parts: [] };
+    let grid = new Grid(GW, GH), cur: Sheet = { w: 0, h: 0, thick: items[order[0]]?.s.thick ?? s.thick, parts: [] };
     sheets.push(cur);
     let usedW = 0, usedH = 0;
     for (let k = 0; k < order.length; k++) {
       const n = order[k], id = items[n].id;
+      if (items[n].s.thick !== cur.thick) { // a new thickness starts a new sheet
+        grid = new Grid(GW, GH); cur = { w: 0, h: 0, thick: items[n].s.thick, parts: [] }; sheets.push(cur); usedW = 0; usedH = 0;
+      }
       type Cand = { rot: Rot; x: number; y: number; m: Mask; score: number };
       let best = null as Cand | null;
       for (let attempt = 0; attempt < 2 && !best; attempt++) {
@@ -129,7 +132,7 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
         }
         if (!best) {
           if (!cur.parts.length) return null; // does not fit an empty sheet
-          grid = new Grid(GW, GH); cur = { w: 0, h: 0, parts: [] }; sheets.push(cur); usedW = 0; usedH = 0;
+          grid = new Grid(GW, GH); cur = { w: 0, h: 0, thick: cur.thick, parts: [] }; sheets.push(cur); usedW = 0; usedH = 0;
         }
       }
       if (!best) return null;
@@ -162,12 +165,16 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
     }
   };
   // first: biggest parts first, every turn allowed
-  const byArea = [...list].sort((a, b) => partArea(b) - partArea(a));
+  const thickOf = (n: number) => items[n].s.thick;
+  const byArea = [...list].sort((a, b) => thickOf(b) - thickOf(a) || partArea(b) - partArea(a));
   consider(layout(byArea, () => ROTS));
   // then random orders (biased toward big parts first) and random turn subsets
   while (performance.now() - t0 < budgetMs) {
-    const order = list.map((n) => ({ n, k: partArea(n) * (0.4 + rand()) })).sort((a, b) => b.k - a.k).map((o) => o.n);
-    if (rand() < 0.3) { const i = Math.floor(rand() * order.length), j = Math.floor(rand() * order.length); [order[i], order[j]] = [order[j], order[i]]; }
+    const order = list.map((n) => ({ n, k: partArea(n) * (0.4 + rand()) })).sort((a, b) => thickOf(b.n) - thickOf(a.n) || b.k - a.k).map((o) => o.n);
+    if (rand() < 0.3) { // swap two parts of the same thickness
+      const i = Math.floor(rand() * order.length), j = Math.floor(rand() * order.length);
+      if (thickOf(order[i]) === thickOf(order[j])) [order[i], order[j]] = [order[j], order[i]];
+    }
     const pick = list.map(() => ROTS.filter(() => rand() < 0.6));
     consider(layout(order, (_id, k) => (pick[k].length ? pick[k] : ROTS)));
   }

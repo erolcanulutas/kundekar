@@ -407,12 +407,16 @@ export function plugToolpaths(loops: Float32Array[], wMm: number, hMm: number, s
   return { v: vcuts, clear };
 }
 
-/** Zigzag surfacing of the whole board from zStart down to zEnd. */
-export function surfacingToolpaths(wMm: number, hMm: number, mill: MillParams, zStart: number, zEnd: number): Cut[] {
+/**
+ * Zigzag surfacing of the whole board from zStart down to zEnd. The cutter runs past the edges,
+ * unless inset >= 0: then its centre stays that far inside them (fixtures taller than the cut).
+ */
+export function surfacingToolpaths(wMm: number, hMm: number, mill: MillParams, zStart: number, zEnd: number, inset = -1): Cut[] {
   const R = mill.dia / 2, step = mill.dia * mill.stepover;
-  const x0 = -R - 1, x1 = wMm + R + 1;
+  const x0 = inset >= 0 ? inset : -R - 1, x1 = inset >= 0 ? wMm - inset : wMm + R + 1;
+  const y0 = inset >= 0 ? inset : 0, y1 = inset >= 0 ? hMm - inset : hMm;
   const ys: number[] = [];
-  for (let y = 0; y < hMm + step; y += step) ys.push(Math.min(y, hMm));
+  for (let y = y0; y < y1 + step; y += step) ys.push(Math.min(y, y1));
   const zig: number[] = [];
   ys.forEach((y, i) => { if (i % 2) zig.push(x1, y, x0, y); else zig.push(x0, y, x1, y); });
   const cuts: Cut[] = [];
