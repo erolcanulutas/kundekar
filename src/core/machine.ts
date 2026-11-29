@@ -56,6 +56,7 @@ export interface MachineSettings {
   fxPlunge: number;
   fxStepdown: number;
   fxWasher: number; // 1 = bolt pockets take a washer under the head
+  fxHoleOff: number; // the first spoilboard hole, from the table's corner (X and Y)
   fxCorners: number; // how many corner stops
   fxCornerLen: number; // corner stop arm length
   fxSide: number; // how many side stops
@@ -105,8 +106,8 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   surfStepover: 40,
   safeZ: 5,
   zeroMode: 0,
-  zeroHoleX: 0,
-  zeroHoleY: 0,
+  zeroHoleX: 50, // with the machine homed to the table corner, the corner stop sits on the first hole
+  zeroHoleY: 50,
   machineX: 600,
   machineY: 400,
   flavor: "mach3",
@@ -118,6 +119,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   fxPlunge: 300,
   fxStepdown: 2,
   fxWasher: 1,
+  fxHoleOff: 50,
   fxCorners: 1,
   fxCornerLen: 100,
   fxSide: 2,

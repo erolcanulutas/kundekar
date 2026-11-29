@@ -19,9 +19,13 @@ export interface Part3D {
 }
 export interface Board3D { w: number; h: number; t: number; color: string }
 
+/** The machine's table (spoilboard) in plan coordinates: its bottom-left corner and size. */
+export interface Table { x0: number; y0: number; w: number; h: number; holeOff: number }
+
 export interface FixingStory {
   kind: "fixing";
   pitch: number;
+  table: Table;
   board: Board3D;
   parts: Part3D[];
   thin: boolean; // tape instead of clamps
@@ -30,6 +34,7 @@ export interface FixingStory {
 export interface RoundStory {
   kind: "round";
   pitch: number;
+  table: Table;
   base: Board3D;
   baseParts: Part3D[];
   baseThin: boolean;
@@ -191,15 +196,16 @@ export function createViewer(host: HTMLElement): Viewer {
     return g;
   }
 
-  function spoilboard(x0: number, y0: number, x1: number, y1: number, pitch: number) {
+  /** The spoilboard at the machine's size, holes on the grid from holeOff in from its edges. */
+  function spoilboard(t: Table, pitch: number) {
     const g = new THREE.Group();
+    const x0 = t.x0, y0 = t.y0, x1 = t.x0 + t.w, y1 = t.y0 + t.h;
     const top = boxAt(x1 - x0, 18, y1 - y0, mat("#b89d76"));
     top.position.set((x0 + x1) / 2, -9, -(y0 + y1) / 2);
     g.add(top);
     const holes: THREE.Vector3[] = [];
-    const g0 = -20;
-    for (let x = g0 + pitch * Math.ceil((x0 + 8 - g0) / pitch); x < x1 - 8; x += pitch)
-      for (let y = g0 + pitch * Math.ceil((y0 + 8 - g0) / pitch); y < y1 - 8; y += pitch) holes.push(new THREE.Vector3(x, 0.05, -y));
+    for (let x = x0 + t.holeOff; x <= x1 - t.holeOff + 0.01; x += pitch)
+      for (let y = y0 + t.holeOff; y <= y1 - t.holeOff + 0.01; y += pitch) holes.push(new THREE.Vector3(x, 0.05, -y));
     const disc = new THREE.CircleGeometry(4, 20).rotateX(-Math.PI / 2);
     const inst = new THREE.InstancedMesh(disc, DARK, holes.length);
     holes.forEach((p, i) => inst.setMatrixAt(i, new THREE.Matrix4().makeTranslation(p.x, p.y, p.z)));
@@ -306,6 +312,8 @@ export function createViewer(host: HTMLElement): Viewer {
     controls.update();
   }
 
+  const frameTable = (t: Table) => frameCamera(t.x0 + t.w / 2, -(t.y0 + t.h / 2), Math.max(t.w, t.h) * 1.0 + 80);
+
   // ---- stories
 
   function holdParts(parts: Part3D[], showClamps: boolean) {
@@ -321,9 +329,7 @@ export function createViewer(host: HTMLElement): Viewer {
 
   function fixing(s: FixingStory): Step[] {
     const b = s.board;
-    let x1 = b.w + 120, y1 = b.h + 120;
-    for (const p of s.parts) for (const [bx, by] of p.bolts) { x1 = Math.max(x1, bx + 90); y1 = Math.max(y1, by + 90); }
-    world.add(spoilboard(-110, -110, x1, y1, s.pitch));
+    world.add(spoilboard(s.table, s.pitch));
     const hold = holdParts(s.parts, !s.thin);
     world.add(hold.g);
     const board = boardMesh(b);
@@ -344,7 +350,7 @@ export function createViewer(host: HTMLElement): Viewer {
     const corner = hold.items.find((i) => i.p.id === "corner")!;
     const others = hold.items.filter((i) => i !== corner);
     const tip0 = new THREE.Vector3(b.w * 0.6, b.t + 120, -b.h * 0.5);
-    frameCamera(b.w / 2, -b.h / 2, Math.max(b.w, b.h) + 160);
+    frameTable(s.table);
 
     reset = () => {
       corner.m.position.y = 140; corner.bolts.forEach((x) => { x.visible = false; });
@@ -426,9 +432,7 @@ export function createViewer(host: HTMLElement): Viewer {
   function round(s: RoundStory): Step[] {
     const b = s.base, pl = s.plug;
     const topNow = b.t - s.zTop; // the base's top today
-    let x1 = b.w + 140 + (pl ? pl.board.w + 80 : 0), y1 = b.h + 140;
-    for (const p of s.baseParts) for (const [bx, by] of p.bolts) { x1 = Math.max(x1, bx + 90); y1 = Math.max(y1, by + 90); }
-    world.add(spoilboard(-110, -110, x1, y1, s.pitch));
+    world.add(spoilboard(s.table, s.pitch));
     const hold = holdParts(s.baseParts, !s.baseThin);
     world.add(hold.g);
     // base board, cut down to today's top, with the pocket drawn on it
@@ -473,8 +477,9 @@ export function createViewer(host: HTMLElement): Viewer {
       world.add(plugG);
       world.add(plugHold!.g);
     }
-    frameCamera(b.w / 2 + (pl ? 40 : 0), -b.h / 2, Math.max(b.w, b.h) + 200);
-    const baseAside = new THREE.Vector3(b.w + 160 + (pl ? pl.board.w : 0), 0, 0);
+    frameTable(s.table);
+    const room = s.table.x0 + s.table.w - (pl ? pl.board.w : 0) - 20; // right edge of the table, less the plug board
+    const baseAside = new THREE.Vector3(Math.max(b.w + 120, room > b.w + 60 ? room - b.w + 60 : b.w + 120), 0, 0);
     const park = (g: THREE.Object3D) => { g.visible = false; g.position.copy(away); };
 
     reset = () => {

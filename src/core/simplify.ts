@@ -21,7 +21,7 @@ export interface SimplifyInput {
   colorWeight: number; // 0 = lightness, 1 = colour, 2 = image tones (tones + toneWood below)
   smoothing: number; // 0..1
   tones?: Tone[]; // image tones mode: the artwork's colours...
-  toneWood?: number[]; // ...and the wood each one becomes
+  toneWood?: number[]; // ...and the wood each one becomes (-1: none, filled from the woods around it)
   sourcePx: number; // working pixels per source-image pixel (>1 when a small image is enlarged)
 }
 
@@ -129,13 +129,15 @@ export function prepare(inp: SimplifyInput): Prepared {
         const d = toneDist(L[i], A[i], B[i], tones[t].lab[0], tones[t].lab[1], tones[t].lab[2]);
         if (d < bestD) { bestD = d; best = t; }
       }
-      labels[i] = Math.min(k - 1, tw[best]);
+      labels[i] = tw[best] < 0 ? UNSET : Math.min(k - 1, tw[best]);
     }
     // each wood's reference colour = the share-weighted mean of its tones
     refLabs = woodLabs.map((wl, j) => {
       const mine = tones.filter((_, t) => tw[t] === j), m = mine.reduce((a, t) => a + t.share, 0);
       return m > 0 ? mine.reduce<Lab>((acc, t) => [acc[0] + (t.lab[0] * t.share) / m, acc[1] + (t.lab[1] * t.share) / m, acc[2] + (t.lab[2] * t.share) / m], [0, 0, 0]) : wl;
     });
+    // colours marked "none" have no wood: the woods around them grow in, the closest in colour first
+    if (labels.includes(UNSET)) refill(labels, w, h, L, A, B, refLabs, cw);
   } else {
     for (let i = 0; i < n; i++) {
       if (transparent[i]) { labels[i] = 0; continue; }
@@ -566,10 +568,10 @@ export function toneWoods(tones: Tone[], choices: ToneChoice[], woodLabs: Lab[])
   const sc = tHi - tLo > 1 ? (wHi - wLo) / (tHi - tLo) : 1;
   const pinned: boolean[] = [];
   const out = tones.map((t, ti) => {
-    let pin = -1, pd = 12 * 12;
+    let pin = -2, pd = 12 * 12; // -2: no choice; -1: the user's "none"
     choices.forEach((c) => { const d = toneDist(...c.lab, ...t.lab); if (d < pd && c.wood < woodLabs.length) { pd = d; pin = c.wood; } });
-    pinned[ti] = pin >= 0;
-    if (pin >= 0) return pin;
+    pinned[ti] = pin > -2;
+    if (pin > -2) return pin;
     const L = wLo + (t.lab[0] - tLo) * sc;
     let best = 0, bd = Infinity;
     woodLabs.forEach((wl, j) => { const d = (L - wl[0]) ** 2 + 0.5 * ((t.lab[1] - wl[1]) ** 2 + (t.lab[2] - wl[2]) ** 2); if (d < bd) { bd = d; best = j; } });
@@ -579,7 +581,7 @@ export function toneWoods(tones: Tone[], choices: ToneChoice[], woodLabs: Lab[])
   // by default: the smaller one moves to the nearest wood nobody bigger has taken.
   const order = tones.map((_, i) => i).sort((a, b) => tones[b].share - tones[a].share);
   const taken = new Map<number, number>(); // wood -> tone that holds it
-  for (const i of order) if (pinned[i]) taken.set(out[i], i);
+  for (const i of order) if (pinned[i] && out[i] >= 0) taken.set(out[i], i);
   for (const i of order) {
     if (pinned[i] || tones[i].share < 0.03) continue;
     const holder = taken.get(out[i]);

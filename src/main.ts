@@ -316,7 +316,7 @@ function runJob() {
   const d = derive(P.settings, P.base, P.tones);
   const woods = allWoods();
   // Everything except the hand edits: if unchanged, the worker reuses its regions.
-  const toneChoices = (P.toneChoices ?? []).map((c) => ({ lab: c.lab, wood: woods.findIndex((w) => w.uid === c.uid) })).filter((c) => c.wood >= 0);
+  const toneChoices = (P.toneChoices ?? []).map((c) => ({ lab: c.lab, wood: c.uid === "none" ? -1 : woods.findIndex((w) => w.uid === c.uid) })).filter((c, i) => c.wood >= 0 || P.toneChoices![i].uid === "none");
   const baseKey = JSON.stringify([workVersion, P.settings, woods.map((w) => [w.uid, w.color]), d.minFeature, P.settings.colorWeight >= 2 ? toneChoices : 0]);
   const req: JobRequest = {
     id: ++jobId,
@@ -666,16 +666,17 @@ function toneList(): string {
   const woods = allWoods();
   const rows = imgTones.map((t, i) => {
     const pinned = (P.toneChoices ?? []).some((c) => (c.lab[0] - t.lab[0]) ** 2 + 2 * ((c.lab[1] - t.lab[1]) ** 2 + (c.lab[2] - t.lab[2]) ** 2) < 144);
-    const opts = woods.map((w, j) => `<option value="${w.uid}" ${imgToneWood[i] === j ? "selected" : ""}>${esc(w.name)}${j === 0 ? " (base)" : ""}</option>`).join("");
-    const wc = woods[imgToneWood[i]]?.color ?? "transparent";
-    return `<li><span class="tone-sw" style="background:${t.hex}" title="${t.hex}"></span><span class="tone-arrow">→</span>
-      <span class="tone-sw wood" style="background:${wc}"></span>
+    const opts = woods.map((w, j) => `<option value="${w.uid}" ${imgToneWood[i] === j ? "selected" : ""}>${esc(w.name)}${j === 0 ? " (base)" : ""}</option>`).join("")
+      + `<option value="none" ${imgToneWood[i] < 0 ? "selected" : ""}>None: filled from around</option>`;
+    const wc = woods[imgToneWood[i]]?.color;
+    return `<li class="${imgToneWood[i] < 0 ? "none" : ""}"><span class="tone-sw" style="background:${t.hex}" title="${t.hex}"></span><span class="tone-arrow">→</span>
+      <span class="tone-sw wood ${wc ? "" : "empty"}" style="${wc ? `background:${wc}` : ""}"></span>
       <select data-tone="${i}" aria-label="Wood for this colour">${opts}</select>
       <span class="tone-n mono">${t.share < 0.01 ? "<1" : Math.round(t.share * 100)}%${pinned ? " ·" : ""}</span></li>`;
   }).join("");
   return `<div class="field tones"><label>Colours in the image</label>
       ${imgTones.length ? `<ul class="tonelist">${rows}</ul>` : `<p class="muted busy">Finding the colours</p>`}
-      <span class="hint">Pick the wood for each colour. A dot after the share marks your own choice. Two colours can share a wood.
+      <span class="hint">Pick the wood for each colour. A dot after the share marks your own choice. Two colours can share a wood; <b>None</b> leaves a colour out and lets the woods around it fill its place (stray specks, shadows, outlines).
         ${(P.toneChoices ?? []).length ? `<button class="btn small ghost" data-act="toneReset">Back to automatic</button>` : ""}</span></div>
     <div class="field range"><label for="r-tones">Look for up to</label><output class="mono">${s0().toneCount} colours</output>
       <input id="r-tones" type="range" min="2" max="14" step="1" value="${s0().toneCount}" data-set="toneCount" />
@@ -1107,6 +1108,7 @@ function renderFixing(): string {
       <div data-live="fxkit"></div>
       ${numField("fxThick", "Sheet thickness", "Plywood or MDF. Not thicker than your thinnest board, or raise Safe height.", 3, 40, 0.5)}
       ${numField("fxPitch", "Spoilboard hole grid", "Distance between the threaded holes or inserts.", 20, 200, 1)}
+      ${numField("fxHoleOff", "First hole from the corner", "From the spoilboard's front-left corner to the first hole, in X and Y. The corner stop goes on that hole, so its inner corner is this + 20 mm in from the table's corner.", 5, 500, 1)}
       <div class="field"><label>Bolts</label><span class="seg" role="group" aria-label="Bolt size">${bolts}</span><span class="hint">The thread in your spoilboard. Holes are drilled for M${s.fxBolt} socket head bolts.</span></div>
       <div class="field"><label>Washer under the head</label><span class="seg" role="group" aria-label="Washer"><button data-fxwasher="1" aria-pressed="${!!s.fxWasher}">Yes</button><button data-fxwasher="0" aria-pressed="${!s.fxWasher}">No</button></span>
         <span class="hint">Each bolt sits in a flat-bottomed pocket, sunk below the top. With a washer the pocket is wider (⌀${fmt(BOLTS[s.fxBolt].washer + 1)} instead of ⌀${fmt(BOLTS[s.fxBolt].head + 1)} mm) and ${fmt(BOLTS[s.fxBolt].washerT)} mm deeper; the washer spreads the load so the head doesn't dig into soft plywood.</span></div>
@@ -1348,13 +1350,15 @@ function parts3d(W: number, H: number, T: number): Part3D[] {
 
 function buildStory(): { story: Story; key: string } {
   const s = P.settings, f = fxSettings();
-  const kitKey = JSON.stringify([f, P.kit]);
+  // the table at the machine's size; the corner stop's corner hole is its front-left hole
+  const table = { x0: -ARM / 2 - s.fxHoleOff, y0: -ARM / 2 - s.fxHoleOff, w: s.machineX, h: s.machineY, holeOff: s.fxHoleOff };
+  const kitKey = JSON.stringify([f, P.kit, table]);
   const plan = P.step === "rounds" ? roundPlan() : null;
   if (plan && work && plan.shapes[selRound]) {
     const i = selRound, r = plan.shapes[i], woods = allWoods(), p = r.plugs[0];
     const T = P.base.thickness;
     const story: Story = {
-      kind: "round", pitch: f.pitch, mill: !!s.millOn, vAngle: s.vAngle,
+      kind: "round", pitch: f.pitch, table, mill: !!s.millOn, vAngle: s.vAngle,
       base: { w: work.wMm, h: work.hMm, t: T, color: P.base.color },
       baseParts: parts3d(work.wMm, work.hMm, T), baseThin: T < THIN_MM,
       pocket: r.pocket, depth: s.pocketDepth, zTop: i * s.surfacePerRound, surface: s.surfacePerRound,
@@ -1374,7 +1378,7 @@ function buildStory(): { story: Story; key: string } {
   const tw = fix3d === "thin" ? thinWood() ?? { thickness: 4, color: P.tones[0]?.color ?? P.base.color } : P.base;
   const T = tw.thickness;
   return {
-    story: { kind: "fixing", pitch: f.pitch, board: { w: W, h: H, t: T, color: tw.color }, parts: parts3d(W, H, T), thin: T < THIN_MM },
+    story: { kind: "fixing", pitch: f.pitch, table, board: { w: W, h: H, t: T, color: tw.color }, parts: parts3d(W, H, T), thin: T < THIN_MM },
     key: `f:${fix3d}:${W}:${H}:${T}:${tw.color}:${kitKey}`,
   };
 }
@@ -2481,7 +2485,7 @@ function setSetting(key: NumericSetting, v: number) {
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], toneCount: [2, 14], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
+    fxSide: [0, 6], toneCount: [2, 14], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);
