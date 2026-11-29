@@ -51,6 +51,7 @@ export interface MachineSettings {
   fxFeed: number;
   fxPlunge: number;
   fxStepdown: number;
+  fxWasher: number; // 1 = bolt pockets take a washer under the head
   fxCorners: number; // how many corner stops
   fxCornerLen: number; // corner stop arm length
   fxSide: number; // how many side stops
@@ -108,6 +109,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   fxFeed: 1000,
   fxPlunge: 300,
   fxStepdown: 2,
+  fxWasher: 1,
   fxCorners: 1,
   fxCornerLen: 100,
   fxSide: 2,

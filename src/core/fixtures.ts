@@ -20,6 +20,7 @@ export interface FixtureSettings {
   feed: number;
   plunge: number;
   stepdown: number;
+  washer: boolean; // pocket wide and deep enough for a washer under the head
   corners: number; // corner stops in the kit
   cornerLen: number; // corner stop: arm length from the inner corner
   sides: number; // side stops in the kit
@@ -39,11 +40,18 @@ export const SIZES: Record<PartId, Record<"S" | "M" | "L", Partial<FixtureSettin
   lever: { S: { leverLen: 110 }, M: { leverLen: 145 }, L: { leverLen: 190 } },
 };
 
-export const BOLTS: Record<number, { clear: number; head: number; headH: number }> = {
-  5: { clear: 5.5, head: 8.5, headH: 5 },
-  6: { clear: 6.5, head: 10, headH: 6 },
-  8: { clear: 8.5, head: 13, headH: 8 },
+/** Clearance hole, socket head (ISO 4762) and flat washer (DIN 125) sizes. */
+export const BOLTS: Record<number, { clear: number; head: number; headH: number; washer: number; washerT: number }> = {
+  5: { clear: 5.5, head: 8.5, headH: 5, washer: 10, washerT: 1 },
+  6: { clear: 6.5, head: 10, headH: 6, washer: 12, washerT: 1.6 },
+  8: { clear: 8.5, head: 13, headH: 8, washer: 16, washerT: 1.6 },
 };
+
+/** The flat-bottomed pocket the bolt head (and its washer) sits in: diameter, and the depth it needs. */
+export function pocket(s: FixtureSettings): { dia: number; need: number } {
+  const b = BOLTS[s.bolt];
+  return s.washer ? { dia: b.washer + 1, need: b.headH + b.washerT + 0.5 } : { dia: b.head + 1, need: b.headH + 0.5 };
+}
 
 export const ARM = 40; // width of the stops
 const STD_LENGTHS = [10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80];
@@ -75,7 +83,7 @@ const any = (fs: ((x: number, y: number) => boolean)[]) => (x: number, y: number
 
 /** Depth of the counterbore for the bolt head; 0 when the sheet is too thin for one. */
 export function cbDepth(s: FixtureSettings): number {
-  const d = Math.min(BOLTS[s.bolt].headH + 0.5, s.thick - 5);
+  const d = Math.min(pocket(s).need, s.thick - 5); // at least 5 mm of sheet stays under the head
   return d >= 2 ? d : 0;
 }
 
@@ -93,7 +101,7 @@ export function boltLength(s: FixtureSettings): string {
  * always reaches.
  */
 export function camDims(s: FixtureSettings) {
-  const R = s.camDia / 2, hh = BOLTS[s.bolt].head / 2 + 0.5;
+  const R = s.camDia / 2, hh = pocket(s).dia / 2;
   const e = Math.max(2, Math.min(s.pitch / 2 + 1, R - hh - 6));
   const L = s.camHandle;
   // handle centre line: quadratic Bezier from inside the lobe, curving back over the hole side
@@ -128,7 +136,7 @@ function holesAlong(len: number, p: number, margin: number): number[] {
 }
 
 export function partDefs(s: FixtureSettings, R: number): Record<PartId, PartDef> {
-  const p = s.pitch, b = BOLTS[s.bolt], hc = b.clear / 2, hh = b.head / 2 + 0.5;
+  const p = s.pitch, b = BOLTS[s.bolt], hc = b.clear / 2, hh = pocket(s).dia / 2;
   const cb = cbDepth(s) > 0;
   const holeTest = (hs: [number, number][], r: number) => (x: number, y: number) => hs.some(([cx, cy]) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r);
 

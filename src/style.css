@@ -385,3 +385,6 @@ ul.setlist li:first-child { border-top: 0; }
 .sl-n { display: inline-flex; align-items: center; gap: 2px; }
 .sl-n input { width: 44px; text-align: center; padding: 3px 2px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper); font-family: var(--mono); }
 .sl-n .btn { padding: 3px 8px; }
+.tip { margin: 16px 0 0; padding: 10px 12px; border-left: 3px solid var(--turq); background: var(--card); display: grid; gap: 8px; }
+.tip h4 { margin: 0; font: 600 11px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--turq); }
+.tip p { margin: 0; font-size: 13px; color: var(--ink-2); }

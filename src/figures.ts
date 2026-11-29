@@ -328,12 +328,25 @@ export function figThumb(loops: Float32Array[], w: number, h: number, boardColor
   return g + "</svg>";
 }
 
-export type SectionKind = "glue" | "press" | "clamp" | "saw" | "surface";
+export type SectionKind = "glue" | "press" | "clamp" | "saw" | "surface" | "tape";
 
 /** Cross-sections for gluing and surfacing. */
 export function figSection(kind: SectionKind, baseColor: string, plugColor: string): string {
   const f = { x0: 0, y0: 0, x1: 120, y1: 70 };
   let g = svgOpen(f, "fig mini", `Cross-section: ${kind}`);
+  if (kind === "tape") {
+    // spoilboard, blue tape on it, CA dots, blue tape on the board's back, the thin board
+    g += `<rect x="4" y="-22" width="112" height="16" fill="#c9b48f" stroke="${INK}" stroke-width="0.6"/>`;
+    g += text(60, 11, "spoilboard", 5, `fill="${INK3}" class="figlabel" text-anchor="middle"`);
+    g += `<rect x="14" y="-24" width="92" height="2" fill="#4f86c6"/><rect x="14" y="-28.4" width="92" height="2" fill="#4f86c6"/>`;
+    for (const x of [24, 44, 64, 84, 98]) g += `<ellipse cx="${x}" cy="-25.2" rx="3" ry="1.2" fill="#e8d27a"/>`;
+    g += `<rect x="14" y="-34.4" width="92" height="6" fill="${plugColor}" stroke="${INK}" stroke-width="0.6"/>`;
+    g += `<rect x="4" y="-40" width="10" height="34" fill="${TURQ_S}" stroke="${TURQ}" stroke-width="0.6"/>`;
+    g += arrow(60, 58, 60, 40, 1.2);
+    g += text(66, 50, "press 30 s", 5.5, `fill="${INK}" class="figlabel"`);
+    g += text(66, 42, "blue tape + CA, or carpet tape", 5, `fill="${INK3}" class="figlabel"`);
+    return g + "</svg>";
+  }
   // base with a V pocket (top at y = 30)
   const pocket = `M6 -30H40L48 -22H72L80 -30H114V-12H6Z`;
   const plugBoard = (yTop: number, flip: boolean) => {
