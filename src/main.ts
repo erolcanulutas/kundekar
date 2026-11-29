@@ -869,9 +869,9 @@ function renderRounds(): string {
           `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="pocket:${i}:clear">↓ 1 · Clear (${fmt(s.millDia, 1)} mm end mill)</button>` : ""}
              <button class="btn small" data-nc="pocket:${i}:v">↓ ${s.millOn ? 2 : 1} · V-carve (${s.vAngle}° V-bit)</button>
              <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:pocket`, [
-             P.base.thickness < THIN_MM
-               ? [figTape("press", baseC), `The ${fmt(P.base.thickness)} mm ${esc(P.base.name)} is thin: no clamps, they would bow it. Blue tape and CA, pushed into the corner stop (step 6, Thin boards).`]
-               : [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, kitItems(fx)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
+             holdFor(P.base.thickness).taped
+               ? [figTape("press", baseC), `Tape the ${esc(P.base.name)} down, pushed into the ${fmt(holdFor(P.base.thickness).corner)} mm corner stop: blue tape and CA, no clamps (step 6, Thin boards).`]
+               : [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, holdItems(P.base.thickness)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
              ...(s.millOn ? [[figZero("end", zTxt(i), xyFig(), baseC), `${fmt(s.millDia, 1)} mm end mill: ${xyHow()}, touch the top and set <b>${zTxt(i)}</b>. Run file 1.`] as [string, string]] : []),
              [figZero("v", zTxt(i), s.millOn ? null : xyFig(), baseC), `${s.vAngle}° V-bit: ${s.millOn ? "keep X/Y, " : `${xyHow()}, `}touch the top and set <b>${zTxt(i)}</b>. Run file ${s.millOn ? 2 : 1}.`],
              [figThumb(r.pocket, work!.wMm, work!.hMm, baseC, "#3b3027"), "The pocket, seen from above."],
@@ -886,7 +886,7 @@ function renderRounds(): string {
           `Down to Z <b>${fmt(-(i + 1) * sr)}</b> from the original top: removes the plug's excess and ${fmt(sr)} mm of the base. The board is then ${fmt(T - (i + 1) * sr)} mm thick.`,
           `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>${howto(`r${i}:surface`, [
             [figSection("saw", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Optional: saw off most of the plug board, about 2 mm above the base. Surfacing is then quick."],
-            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, kitItems(fx)), "Clamp the base back in the corner, the same way round."],
+            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, holdItems(P.base.thickness)), holdFor(P.base.thickness).taped ? "Tape the base back down in the corner, the same way round." : "Clamp the base back in the corner, the same way round."],
             [figZero("surf", zTxt(i), null, baseC), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
             [figSection("surface", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Run the surfacing file: the board is flat again."],
           ])}`)}
@@ -955,10 +955,20 @@ function holdFor(T: number): { corner: number; clamps: number; h: number; taped:
   const corners = items.filter((x) => x.id === "corner").map((x) => x.s.thick);
   if (!corners.length) corners.push(f.thick);
   const fit = corners.filter((t) => t <= T - 1);
-  const corner = fit.length ? Math.max(...fit) : Math.min(...corners);
-  const taped = T < THIN_MM;
+  // a thin board with no low stop in the set: the one the Thin boards section recommends
+  const corner = fit.length ? Math.max(...fit) : T < THIN_MM ? lowStop(T) : Math.min(...corners);
+  // A low corner stop means tape, not clamps: thin boards would bow, and a clamp can't press
+  // a board into a stop lower than its own push.
+  const taped = T < THIN_MM || corner < THIN_MM;
   const clamps = taped ? 0 : Math.max(0, ...items.filter((x) => x.id !== "corner").map((x) => x.s.thick));
   return { corner, clamps, h: Math.max(corner, clamps), taped };
+}
+
+/** The parts that hold a board of thickness T, the corner stop first; just that stop when the board is taped. */
+function holdItems(T: number): KitItem[] {
+  const f = fxSettings(), all = kitItems(f), h = holdFor(T);
+  const corner = all.find((x) => x.id === "corner" && x.s.thick === h.corner) ?? { id: "corner" as const, count: 1, s: { ...f, thick: h.corner } };
+  return h.taped ? [corner] : [corner, ...all.filter((x) => x.id !== "corner")];
 }
 /** Corner of the corner stop in machine coordinates (machine-zero mode). */
 const machineZero = () => ({ x: P.settings.zeroHoleX + ARM / 2, y: P.settings.zeroHoleY + ARM / 2 });
@@ -1071,13 +1081,17 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
       ${reach("cam") ? `<dt>Cam reach</dt><dd>${reach("cam")} mm from a hole</dd>` : ""}
       ${reach("lever") ? `<dt>Lever reach</dt><dd>${reach("lever")} mm from a hole</dd>` : ""}`,
     steps: [
-      fig(figSetup({ ...base, stage: 1 }, f, items), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
-      fig(figSetup({ ...base, stage: 2 }, f, items), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
-      fig(figSetup({ ...base, stage: 3 }, f, items), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
+      ...(() => { const hi = holdItems(P.base.thickness), taped = holdFor(P.base.thickness).taped; return [
+      fig(figSetup({ ...base, stage: 1 }, f, hi), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
+      fig(figSetup({ ...base, stage: 2 }, f, hi), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
+      taped
+        ? fig(figTape("press", P.base.color), `The corner stop is ${fmt(holdFor(P.base.thickness).corner)} mm, lower than the clamps could press against, so the board is taped instead: blue tape and CA (section 3), pushed into the corner and pressed 30 s. No side stops or clamps.`)
+        : fig(figSetup({ ...base, stage: 3 }, f, hi), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
         + (items.some((x) => x.id === "cam") ? " Cam clamp: turn it by the handle until the round lobe presses the board, then tighten the bolt." : "")
         + (items.some((x) => x.id === "lever") ? " Lever clamp: slide it until the nose touches the board, swing it toward square so it presses, then tighten." : "")),
       fig(figZero("end", "Z = 0", "X0 Y0 on the corner", P.base.color), "Zero X and Y on the stop's inner corner, which is the board's corner. Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
-      fig(figSetup({ ...base, stage: 4 }, f, items), "Every round the base goes back into this corner the same way, so the files line up. Plug boards don't need the corner: they are taped down anywhere (section 3)."),
+      fig(figSetup({ ...base, stage: 4 }, f, hi), "Every round the base goes back into this corner the same way, so the files line up. Plug boards don't need the corner: they are taped down anywhere (section 3)."),
+      ]; })(),
     ].join(""),
     warns: warns.length ? `<ul class="warns">${warns.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "",
   };
@@ -1336,13 +1350,7 @@ const lowStop = (T: number) => Math.max(2, Math.floor(T - 1));
 /** The kit around a W x H x T board, as the set-up drawing places it (thin boards: the low corner stop, no clamps). */
 function parts3d(W: number, H: number, T: number): Part3D[] {
   const f = fxSettings();
-  const base = kitItems(f);
-  // a thin board gets a low corner stop: the set's, or the one the Thin boards section recommends
-  if (T < THIN_MM && !base.some((x) => x.id === "corner" && x.s.thick <= T - 1)) base.unshift({ id: "corner", count: 1, s: { ...f, thick: lowStop(T) } });
-  const hold = { corner: Math.max(...base.filter((x) => x.id === "corner" && x.s.thick <= T - 1).map((x) => x.s.thick), -Infinity) };
-  if (!Number.isFinite(hold.corner)) hold.corner = holdFor(T).corner;
-  const items = [...base].sort((a, b) => Number(b.id === "corner" && b.s.thick === hold.corner) - Number(a.id === "corner" && a.s.thick === hold.corner));
-  return setupLayout(W, H, f, items).parts.map((pl) => ({
+  return setupLayout(W, H, f, holdItems(T)).parts.map((pl) => ({
     id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts,
     pivot: pl.id === "cam" ? pl.bolts[0] : undefined,
   }));
@@ -1360,7 +1368,7 @@ function buildStory(): { story: Story; key: string } {
     const story: Story = {
       kind: "round", pitch: f.pitch, table, mill: !!s.millOn, vAngle: s.vAngle,
       base: { w: work.wMm, h: work.hMm, t: T, color: P.base.color },
-      baseParts: parts3d(work.wMm, work.hMm, T), baseThin: T < THIN_MM,
+      baseParts: parts3d(work.wMm, work.hMm, T), baseThin: holdFor(T).taped,
       pocket: r.pocket, depth: s.pocketDepth, zTop: i * s.surfacePerRound, surface: s.surfacePerRound,
       done: plan.shapes.slice(0, i).flatMap((rj) => rj.plugs.map((q) => ({
         color: woods[q.wood].color,
@@ -1378,7 +1386,7 @@ function buildStory(): { story: Story; key: string } {
   const tw = fix3d === "thin" ? thinWood() ?? { thickness: 4, color: P.tones[0]?.color ?? P.base.color } : P.base;
   const T = tw.thickness;
   return {
-    story: { kind: "fixing", pitch: f.pitch, table, board: { w: W, h: H, t: T, color: tw.color }, parts: parts3d(W, H, T), thin: T < THIN_MM },
+    story: { kind: "fixing", pitch: f.pitch, table, board: { w: W, h: H, t: T, color: tw.color }, parts: parts3d(W, H, T), thin: holdFor(T).taped },
     key: `f:${fix3d}:${W}:${H}:${T}:${tw.color}:${kitKey}`,
   };
 }
