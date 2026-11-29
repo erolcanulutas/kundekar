@@ -374,3 +374,14 @@ dialog.figdlg .dlg-body { max-height: 85vh; }
 .kitset h4 { margin: 0 0 8px; font: 600 11px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--turq); }
 .kitset .figbtn { background: var(--card); }
 .nest-status { margin: 6px 0 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.setbox { margin: 14px 0 0; padding: 10px 12px; border: 1px solid var(--ink); border-radius: var(--r); background: var(--card); }
+.setbox h4 { margin: 0 0 6px; font: 600 11px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-2); display: flex; justify-content: space-between; }
+.setbox h4 span { font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink-3); }
+ul.setlist { list-style: none; margin: 0; padding: 0; }
+ul.setlist li { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px dashed var(--rule); }
+ul.setlist li:first-child { border-top: 0; }
+.sl-name { flex: 1; display: grid; font-size: 13px; line-height: 1.3; }
+.sl-name .muted { font-size: 12px; }
+.sl-n { display: inline-flex; align-items: center; gap: 2px; }
+.sl-n input { width: 44px; text-align: center; padding: 3px 2px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper); font-family: var(--mono); }
+.sl-n .btn { padding: 3px 8px; }

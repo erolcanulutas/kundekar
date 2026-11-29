@@ -1,7 +1,7 @@
 // Workshop drawings: inline SVG, drawn to scale from the project's real numbers.
 // Plan views use the fixture frame: y up, X0 Y0 = the board's corner in the corner stop.
 
-import { ARM, camDims, camHandle, clampReach, LEVER_R, leverDims, partDefs, partOutline, placer, type FixtureSettings, type PartId, type Sheet } from "./core/fixtures";
+import { ARM, camDims, camHandle, clampReach, LEVER_R, leverDims, partDefs, partOutline, placer, type FixtureSettings, type KitItem, type PartId, type Sheet } from "./core/fixtures";
 
 const INK = "#231c15", INK3 = "#7a6b58", TURQ = "#1c6b66", TURQ_S = "#d4e3dc", RULE = "#c9b99b", BOARD_BG = "#ddcfb5", RED = "#a8402a";
 
@@ -32,7 +32,7 @@ export function outlines(s: FixtureSettings): Record<PartId, number[][]> {
 
 // ---- where everything goes on the spoilboard
 
-interface Placed { id: PartId; x: number; y: number; rot: number; bolts: [number, number][]; poly: number[] } // rot in degrees, part frame -> world
+interface Placed { id: PartId; s: FixtureSettings; x: number; y: number; rot: number; bolts: [number, number][]; poly: number[] } // rot in degrees, part frame -> world
 export interface SetupLayout { W: number; H: number; parts: Placed[]; grid: [number, number]; missing: number }
 
 function inside(poly: number[], x: number, y: number): boolean {
@@ -49,32 +49,37 @@ const overlaps = (a: number[], b: number[]) => {
   return false;
 };
 
-export function setupLayout(W: number, H: number, s: FixtureSettings): SetupLayout {
+/** Where the set's parts go around a W x H board. Uses the first corner stop, every side stop and every clamp in the set. */
+export function setupLayout(W: number, H: number, base: FixtureSettings, items: KitItem[]): SetupLayout {
+  const s = base;
   const p = s.pitch, g0 = -ARM / 2; // grid passes through the corner stop's holes
   const gx = (k: number) => g0 + k * p;
   const parts: Placed[] = [];
-  const defs = partDefs(s, s.tool / 2), out = outlines(s);
-  const make = (id: PartId, x: number, y: number, rot: number, bolts: [number, number][]): Placed => {
+  const make = (id: PartId, ps: FixtureSettings, x: number, y: number, rot: number, bolts: [number, number][]): Placed => {
+    const out = outlines(ps);
     const a = (rot * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
     const w = (px: number, py: number): [number, number] => [x + px * c - py * sn, y + px * sn + py * c];
     const loop = out[id][0], poly: number[] = [];
     for (let i = 0; i < loop.length; i += 2) poly.push(...w(loop[i], loop[i + 1]));
-    return { id, x, y, rot, bolts: bolts.map(([bx, by]) => w(bx, by)), poly };
+    return { id, s: ps, x, y, rot, bolts: bolts.map(([bx, by]) => w(bx, by)), poly };
   };
   // the board, slightly shrunk: clamps may touch it, never sit on it
   const board = [0.8, 0.8, W - 0.8, 0.8, W - 0.8, H - 0.8, 0.8, H - 0.8];
   const free = (pl: Placed) => !overlaps(pl.poly, board) && parts.every((q) => !overlaps(pl.poly, q.poly));
-  parts.push(make("corner", 0, 0, 0, defs.corner.bolts.filter(([x, y]) => x < 0 || y < 0).slice(0, 3)));
+  const cs = items.find((it) => it.id === "corner")?.s ?? s;
+  parts.push(make("corner", cs, 0, 0, 0, partDefs(cs, s.tool / 2).corner.bolts.filter(([x, y]) => x < 0 || y < 0).slice(0, 3)));
+  const expand = (id: PartId) => items.filter((it) => it.id === id).flatMap((it) => Array<FixtureSettings>(it.count).fill(it.s));
 
   // side stops continue the corner stop's faces: along the bottom and up the left side
-  const sd = defs.side, SL = sd.x1, h0 = sd.bolts[0][0];
-  let kb = Math.ceil((s.cornerLen + 10 + h0 - g0) / p), kl = kb; // first hole column clear of the corner stop's arm
-  for (let i = 0; i < s.sides; i++) {
+  const sideList = expand("side");
+  let kb = Math.ceil((cs.cornerLen + 10 + ARM / 2 - g0) / p), kl = kb; // first hole column clear of the corner stop's arm
+  for (const [i, ss] of sideList.entries()) {
+    const sd = partDefs(ss, s.tool / 2).side, SL = sd.x1, h0 = sd.bolts[0][0];
     const roomB = gx(kb) - h0 + SL * 0.5 < W, roomL = gx(kl) - h0 + SL * 0.5 < H;
     const wantB = (i % 2 === 0) === W >= H; // alternate, starting on the longer side
     const two = sd.bolts.slice(0, 2);
-    if (roomB && (wantB || !roomL)) { parts.push(make("side", gx(kb) - h0, -ARM, 0, two)); kb += Math.ceil((SL + 10) / p); }
-    else if (roomL) { parts.push(make("side", 0, gx(kl) - h0, 90, two)); kl += Math.ceil((SL + 10) / p); }
+    if (roomB && (wantB || !roomL)) { parts.push(make("side", ss, gx(kb) - h0, -ARM, 0, two)); kb += Math.ceil((SL + 10) / p); }
+    else if (roomL) { parts.push(make("side", ss, 0, gx(kl) - h0, 90, two)); kl += Math.ceil((SL + 10) / p); }
   }
 
   // clamps on the two free sides (right: x = W, top: y = H), cams first, then levers
@@ -84,8 +89,8 @@ export function setupLayout(W: number, H: number, s: FixtureSettings): SetupLayo
     { edge: H, len: W, n: [0, -1], t: [1, 0], at: (d, u) => [u, H + d] },
   ];
   // holes whose distance to the edge this clamp can cover, best first
-  const holeDistances = (kind: "cam" | "lever", sd2: Side) => {
-    const [rMin, rMax] = clampReach(kind, s), best = kind === "cam" ? camDims(s).R + camDims(s).e * 0.55 : (rMin + rMax) / 2;
+  const holeDistances = (kind: "cam" | "lever", cs2: FixtureSettings, sd2: Side) => {
+    const [rMin, rMax] = clampReach(kind, cs2), best = kind === "cam" ? camDims(cs2).R + camDims(cs2).e * 0.55 : (rMin + rMax) / 2;
     const ds: number[] = [];
     for (let k = Math.ceil((sd2.edge + rMin - g0) / p); gx(k) - sd2.edge <= rMax; k++) {
       const d = gx(k) - sd2.edge;
@@ -93,14 +98,14 @@ export function setupLayout(W: number, H: number, s: FixtureSettings): SetupLayo
     }
     return ds.sort((a, b) => Math.abs(a - best) - Math.abs(b - best));
   };
-  const placeOne = (kind: "cam" | "lever", sd2: Side, d: number, u: number): Placed | null => {
+  const placeOne = (kind: "cam" | "lever", s: FixtureSettings, sd2: Side, d: number, u: number): Placed | null => {
     const [bx, by] = sd2.at(d, u), n = sd2.n, t = sd2.t;
     const onEdge = (cu: number) => cu >= 4 && cu <= sd2.len - 4; // the pressing point must be on the board edge
     if (kind === "lever") {
       const L = leverDims(s).nose + LEVER_R, sPos = L - d; // bolt position along the slot
       if (!onEdge(u)) return null;
       const rot = (Math.atan2(n[1], n[0]) * 180) / Math.PI; // nose (frame +x) toward the board
-      return make("lever", bx - sPos * n[0], by - sPos * n[1], rot, [[sPos, 0]]);
+      return make("lever", s, bx - sPos * n[0], by - sPos * n[1], rot, [[sPos, 0]]);
     }
     const cam = camDims(s), c = Math.max(-1, Math.min(1, (d - cam.R) / cam.e));
     // of the two turned positions, take the one whose handle points away from the board
@@ -109,13 +114,13 @@ export function setupLayout(W: number, H: number, s: FixtureSettings): SetupLayo
     const v = away(vOf(1)) <= away(vOf(-1)) ? vOf(1) : vOf(-1); // bolt -> lobe centre
     const rot = (Math.atan2(-v[1], -v[0]) * 180) / Math.PI;
     if (!onEdge(u + cam.e * (v[0] * t[0] + v[1] * t[1]))) return null; // lobe centre and contact share the tangent position
-    return make("cam", bx + cam.e * v[0], by + cam.e * v[1], rot, [[cam.e, 0]]);
+    return make("cam", s, bx + cam.e * v[0], by + cam.e * v[1], rot, [[cam.e, 0]]);
   };
-  const queue: ("cam" | "lever")[] = [...Array(s.cams).fill("cam"), ...Array(s.levers).fill("lever")];
+  const queue: ["cam" | "lever", FixtureSettings][] = [...expand("cam").map((x) => ["cam", x] as ["cam", FixtureSettings]), ...expand("lever").map((x) => ["lever", x] as ["lever", FixtureSettings])];
   const perSide = [Math.ceil(queue.length / 2), Math.floor(queue.length / 2)];
   let missing = 0;
   const slots: number[][] = sidesOf.map((sd2, i) => Array.from({ length: perSide[i] }, (_, k) => ((k + 0.5) / perSide[i]) * sd2.len));
-  queue.forEach((kind, qi) => {
+  queue.forEach(([kind, ks], qi) => {
     const first = qi % 2;
     let done = false;
     for (const si of [first, 1 - first]) {
@@ -123,9 +128,9 @@ export function setupLayout(W: number, H: number, s: FixtureSettings): SetupLayo
       const us: number[] = [];
       for (let q = 0; gx(q) <= sd2.len + p; q++) if (gx(q) >= -p && gx(q) <= sd2.len + p) us.push(gx(q));
       us.sort((a, b) => Math.abs(a - want) - Math.abs(b - want));
-      for (const d of holeDistances(kind, sd2)) {
+      for (const d of holeDistances(kind, ks, sd2)) {
         for (const u of us) {
-          const pl = placeOne(kind, sd2, d, u);
+          const pl = placeOne(kind, ks, sd2, d, u);
           if (pl && free(pl)) { parts.push(pl); done = true; break; }
         }
         if (done) break;
@@ -159,15 +164,13 @@ export interface SetupOpts {
 }
 
 /** Plan view of the spoilboard with the kit and the board, to scale. */
-export function figSetup(o: SetupOpts, s: FixtureSettings): string {
-  const lay = setupLayout(o.W, o.H, s);
-  const out = outlines(s);
+export function figSetup(o: SetupOpts, s: FixtureSettings, items: KitItem[]): string {
+  const lay = setupLayout(o.W, o.H, s, items);
   let x0 = -ARM - 20, y0 = -ARM - 20, x1 = Math.max(o.W, 2 * s.pitch) + 20, y1 = Math.max(o.H, 2 * s.pitch) + 20;
   const shown = lay.parts.filter((pl) => pl.id === "corner" || o.stage >= 3);
   for (const pl of shown) {
-    const a = (pl.rot * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a), l = out[pl.id][0];
-    for (let i = 0; i < l.length; i += 2) {
-      const X = pl.x + l[i] * c - l[i + 1] * sn, Y = pl.y + l[i] * sn + l[i + 1] * c;
+    for (let i = 0; i < pl.poly.length; i += 2) {
+      const X = pl.poly[i], Y = pl.poly[i + 1];
       x0 = Math.min(x0, X - 12); y0 = Math.min(y0, Y - 12); x1 = Math.max(x1, X + 12); y1 = Math.max(y1, Y + 12);
     }
   }
@@ -186,7 +189,7 @@ export function figSetup(o: SetupOpts, s: FixtureSettings): string {
   }
   for (const pl of shown) {
     const a = (pl.rot * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
-    const d = pathOf(out[pl.id], (x, y) => T(pl.x + x * c - y * sn, pl.y + x * sn + y * c));
+    const d = pathOf(outlines(pl.s)[pl.id], (x, y) => T(pl.x + x * c - y * sn, pl.y + x * sn + y * c));
     g += `<path d="${d}" fill="${TURQ_S}" fill-rule="evenodd" stroke="${TURQ}" stroke-width="${n1(lw * 1.5)}"/>`;
   }
   for (const pl of shown) for (const [bx, by] of pl.bolts) {
@@ -196,8 +199,8 @@ export function figSetup(o: SetupOpts, s: FixtureSettings): string {
     g += arrow(o.W * 0.55 + 25, o.H * 0.55 + 25, o.W * 0.2, o.H * 0.2, lw * 3);
   }
   if (o.stage >= 3) {
-    const cam = camDims(s), [tx, ty] = camHandle(s, 1), L = leverDims(s).nose + LEVER_R;
     for (const pl of lay.parts) {
+      const cam = camDims(pl.s), [tx, ty] = camHandle(pl.s, 1), L = leverDims(pl.s).nose + LEVER_R;
       if (pl.id === "lever") {
         // push along the lever toward the board, drawn beside it
         const a = (pl.rot * Math.PI) / 180, tipX = pl.x + L * Math.cos(a), tipY = pl.y + L * Math.sin(a);
@@ -230,17 +233,17 @@ export function figSetup(o: SetupOpts, s: FixtureSettings): string {
 }
 
 /** The kit packed on its sheets, as the G-code cuts it (X0 Y0 at each sheet's bottom-left corner). */
-export function figSheets(sheets: Sheet[], s: FixtureSettings): string {
-  const out = outlines(s), d = partDefs(s, s.tool / 2), gap = 30;
+export function figSheets(sheets: Sheet[], items: KitItem[]): string {
+  const gap = 30;
   let x = 0, top = 0;
   const shapes: string[] = [];
   const fsz = Math.max(9, Math.max(...sheets.map((sh) => sh.w)) / 26);
   sheets.forEach((sh, k) => {
     shapes.push(`<rect x="${n1(x)}" y="${n1(-sh.h)}" width="${n1(sh.w)}" height="${n1(sh.h)}" fill="${BOARD_BG}" stroke="${INK3}" stroke-width="0.8"/>`);
     for (const pl of sh.parts) {
-      const at = placer(d[pl.id], pl), ox = x;
+      const is = items[pl.item].s, at = placer(partDefs(is, is.tool / 2)[pl.id], pl), ox = x;
       const tx = (px: number, py: number): [number, number] => { const [sx, sy] = at(px, py); return T(ox + sx, sy); };
-      shapes.push(`<path d="${pathOf(out[pl.id], tx)}" fill="${TURQ_S}" fill-rule="evenodd" stroke="${TURQ}" stroke-width="0.8"/>`);
+      shapes.push(`<path d="${pathOf(outlines(is)[pl.id], tx)}" fill="${TURQ_S}" fill-rule="evenodd" stroke="${TURQ}" stroke-width="0.8"/>`);
     }
     shapes.push(`<circle cx="${n1(x)}" cy="0" r="5" fill="none" stroke="${RED}" stroke-width="1.2"/>`);
     shapes.push(text(x, -(fsz + 3), `${sheets.length > 1 ? `Sheet ${k + 1}: ` : ""}${Math.ceil(sh.w)} × ${Math.ceil(sh.h)} mm`, fsz, `fill="${INK}" class="figlabel"`));
@@ -250,22 +253,22 @@ export function figSheets(sheets: Sheet[], s: FixtureSettings): string {
   return svgOpen(f, "fig", "The kit on its sheet") + shapes.join("") + "</svg>";
 }
 
-/** Every part in the kit as it comes off the sheet, with names and counts. */
+/** The four parts at the sizes being designed (the set itself is shown packed on its sheet). */
 export function figKit(s: FixtureSettings): string {
   const out = outlines(s), d = partDefs(s, s.tool / 2), gap = 24;
   const items: [PartId, number, number, string][] = []; // id, where the part frame goes, label
   let x = 0, top = 0;
   const A = d.corner.x1 + ARM;
-  if (s.corners > 0) { items.push(["corner", ARM, ARM, `Corner stop${s.corners > 1 ? ` × ${s.corners}` : ""}`]); x = A + gap; top = A; }
-  if (s.cams > 0) {
-    items.push(["cam", x - d.cam.x0, -d.cam.y0, `Cam clamp × ${s.cams}`]);
+  items.push(["corner", ARM, ARM, "Corner stop"]); x = A + gap; top = A;
+  {
+    items.push(["cam", x - d.cam.x0, -d.cam.y0, "Cam clamp"]);
     x += d.cam.x1 - d.cam.x0 + gap; top = Math.max(top, d.cam.y1 - d.cam.y0);
   }
-  const colW = Math.max(s.sides > 0 ? d.side.x1 : 0, s.levers > 0 ? d.lever.x1 - d.lever.x0 : 0);
-  if (s.sides > 0) items.push(["side", x, 0, `Side stop × ${s.sides}`]);
-  if (s.levers > 0) {
-    const ly = (s.sides > 0 ? ARM + gap : 0) - d.lever.y0;
-    items.push(["lever", x - d.lever.x0, ly, `Lever clamp × ${s.levers}`]);
+  const colW = Math.max(d.side.x1, d.lever.x1 - d.lever.x0);
+  items.push(["side", x, 0, "Side stop"]);
+  {
+    const ly = ARM + gap - d.lever.y0;
+    items.push(["lever", x - d.lever.x0, ly, "Lever clamp"]);
     top = Math.max(top, ly + d.lever.y1);
   }
   if (colW) x += colW;

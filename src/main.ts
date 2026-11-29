@@ -9,7 +9,7 @@ import { removeBackground } from "./ai";
 import { paintSeamlessTile, paintSwatch, seedFor } from "./core/grain";
 import { planRounds, type SimplifyResult } from "./core/simplify";
 import {
-  MAX_TONES, presetById, TONE_THICKNESS, WOOD_KITS, WOOD_PRESETS, woodFromPreset, woodsFromKit, type Wood,
+  MAX_TONES, newUid, presetById, TONE_THICKNESS, WOOD_KITS, WOOD_PRESETS, woodFromPreset, woodsFromKit, type Wood,
 } from "./core/woods";
 import {
   exportProject, fileName, importProject, lastProjectId, newProject, store, type Project,
@@ -20,7 +20,7 @@ import NestWorker from "./nest.worker?worker";
 import type { NestRequest, NestResponse } from "./nest.worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
-import { BOLTS, boltLength, camDims, cbDepth, clampReach, packKit, PART_IDS, partDefs, SIZES, type FixtureSettings, type KitItem, type PartId, type Sheet } from "./core/fixtures";
+import { BOLTS, boltLength, camDims, cbDepth, clampReach, packKit, PART_NAMES, partDefs, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
 import { figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
@@ -801,7 +801,7 @@ function renderRounds(): string {
         `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
            <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>
            <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>${howto(pk, [
-             [figSetup({ W: p.w, H: p.h, stage: 3, boardColor: w.color, boardLabel: w.name, mini: true }, fx), `Clamp a ${esc(w.name)} board, at least ${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm, in the same corner.`],
+             [figSetup({ W: p.w, H: p.h, stage: 3, boardColor: w.color, boardLabel: w.name, mini: true }, fx, kitItems(fx)), `Clamp a ${esc(w.name)} board, at least ${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm, in the same corner.`],
              ...(s.millOn ? [[figZero("end", "Z = 0", "X0 Y0 on the corner", w.color), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the corner, Z on the board's top. Run the clear file.`] as [string, string]] : []),
              [figZero("v", "Z = 0", s.millOn ? null : "X0 Y0 on the corner", w.color), `${s.vAngle}° V-bit${s.millOn ? ": keep X/Y, touch the top again, Z = 0" : ": zero X/Y on the corner, Z on the top"}. Run the V-carve file.`],
              [figThumb(p.loops, p.w, p.h, "#b9a98d", w.color), "The plug stands up, already mirrored."],
@@ -814,7 +814,7 @@ function renderRounds(): string {
           `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="pocket:${i}:clear">↓ 1 · Clear (${fmt(s.millDia, 1)} mm end mill)</button>` : ""}
              <button class="btn small" data-nc="pocket:${i}:v">↓ ${s.millOn ? 2 : 1} · V-carve (${s.vAngle}° V-bit)</button>
              <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:pocket`, [
-             [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
+             [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, kitItems(fx)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
              ...(s.millOn ? [[figZero("end", zTxt(i), "X0 Y0 on the corner", baseC), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the corner, touch the top and set <b>${zTxt(i)}</b>. Run file 1.`] as [string, string]] : []),
              [figZero("v", zTxt(i), s.millOn ? null : "X0 Y0 on the corner", baseC), `${s.vAngle}° V-bit: ${s.millOn ? "keep X/Y, " : "zero X/Y on the corner, "}touch the top and set <b>${zTxt(i)}</b>. Run file ${s.millOn ? 2 : 1}.`],
              [figThumb(r.pocket, work!.wMm, work!.hMm, baseC, "#3b3027"), "The pocket, seen from above."],
@@ -829,7 +829,7 @@ function renderRounds(): string {
           `Down to Z <b>${fmt(-(i + 1) * sr)}</b> from the original top: removes the plug's excess and ${fmt(sr)} mm of the base. The board is then ${fmt(T - (i + 1) * sr)} mm thick.`,
           `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>${howto(`r${i}:surface`, [
             [figSection("saw", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Optional: saw off most of the plug board, about 2 mm above the base. Surfacing is then quick."],
-            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx), "Clamp the base back in the corner, the same way round."],
+            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, kitItems(fx)), "Clamp the base back in the corner, the same way round."],
             [figZero("surf", zTxt(i), null, baseC), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
             [figSection("surface", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Run the surfacing file: the board is flat again."],
           ])}`)}
@@ -863,8 +863,17 @@ function fxSettings(): FixtureSettings {
 const FX_KEYS: Partial<Record<keyof FixtureSettings, NumericSetting>> = {
   cornerLen: "fxCornerLen", sideLen: "fxSideLen", camDia: "fxCamDia", camHandle: "fxCamHandle", leverLen: "fxLeverLen",
 };
-const kitCount = (id: PartId, f: FixtureSettings) => (id === "corner" ? f.corners : id === "side" ? f.sides : id === "cam" ? f.cams : f.levers);
-const kitItems = (f: FixtureSettings): KitItem[] => PART_IDS.map((id) => ({ id, count: kitCount(id, f) })).filter((it) => it.count > 0);
+/** The set to cut, one line per part and size. Projects without one start from the default set. */
+function kitEntries(): KitEntry[] {
+  if (!P.kit) {
+    const f = fxSettings();
+    P.kit = ([["corner", f.corners], ["side", f.sides], ["cam", f.cams], ["lever", f.levers]] as [PartId, number][])
+      .filter(([, n]) => n > 0).map(([id, count]) => ({ uid: newUid(), id, size: sizeOf(id, f), count }));
+  }
+  return P.kit;
+}
+const kitItems = (f: FixtureSettings): KitItem[] => kitEntries().filter((e) => e.count > 0).map((e) => ({ id: e.id, count: e.count, s: { ...f, ...e.size } }));
+const sameSize = (a: KitEntry["size"], b: KitEntry["size"]) => Object.keys({ ...a, ...b }).every((k) => a[k as keyof typeof a] === b[k as keyof typeof b]);
 /** The kit is laid out within the work area, less a little room for clamping the sheet. */
 const kitArea = () => [Math.max(100, P.settings.machineX - 20), Math.max(100, P.settings.machineY - 20)] as const;
 
@@ -877,12 +886,14 @@ function fxWarnings(): string[] {
     w.push(`The kit stands ${fmt(over)} mm above your thinnest board (${fmt(thinnest)} mm). Raise Safe height in step 3 to at least ${fmt(over + 3)} mm, or cut the kit from thinner sheet.`);
   }
   if (!cbDepth(f)) w.push(`A ${fmt(f.thick)} mm sheet is too thin to sink the bolt heads; they stand ${fmt(b.headH)} mm proud.`);
-  if (f.cams > 0 && 2 * camDims(f).e < f.pitch) {
-    const [a, c] = clampReach("cam", f);
-    w.push(`Cams this size reach ${fmt(a, 0)}–${fmt(c, 0)} mm from a hole, less than the ${fmt(f.pitch, 0)} mm grid: on some boards no hole is in reach. A lobe of at least ${fmt(f.pitch + 2 * (BOLTS[f.bolt].head / 2 + 6.5), 0)} mm always reaches.`);
+  const items = kitItems(f);
+  for (const it of items.filter((x) => x.id === "cam" && 2 * camDims(x.s).e < f.pitch)) {
+    const [a, c] = clampReach("cam", it.s);
+    w.push(`Cams with a ⌀${fmt(it.s.camDia, 0)} mm lobe reach ${fmt(a, 0)}–${fmt(c, 0)} mm from a hole, less than the ${fmt(f.pitch, 0)} mm grid: on some boards no hole is in reach. A lobe of at least ${fmt(f.pitch + 2 * (BOLTS[f.bolt].head / 2 + 6.5), 0)} mm always reaches.`);
   }
+  if (!items.some((x) => x.id === "corner")) w.push("The set has no corner stop. Every board is placed against it: add one, or keep the one you already have.");
   const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
-  const missing = setupLayout(W, H, f).missing;
+  const missing = setupLayout(W, H, f, items).missing;
   if (missing) w.push(`${missing} clamp${missing > 1 ? "s don't" : " doesn't"} fit around this board in the drawing: too many for its size, or none in reach of a hole.`);
   return w;
 }
@@ -927,7 +938,7 @@ function kitSheets(f: FixtureSettings): { sheets: Sheet[]; searched: boolean } {
   return { sheets: packKit(items, f, mw, mh), searched: false };
 }
 
-function boltCount(f: FixtureSettings) { return 3 * f.corners + 2 * f.sides + f.cams + f.levers; }
+function boltCount(items: KitItem[]) { return items.reduce((a, it) => a + it.count * (it.id === "corner" ? 3 : it.id === "side" ? 2 : 1), 0); }
 
 function fixingLive(): { kit: string; steps: string; info: string; warns: string; sheet: string } {
   const f = fxSettings();
@@ -935,33 +946,34 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
   const base = { W, H, boardColor: P.base.color, boardLabel: P.base.name };
   const cb = cbDepth(f);
   const warns = fxWarnings();
+  const items = kitItems(f);
+  const reach = (id: "cam" | "lever") => [...new Set(items.filter((x) => x.id === id).map((x) => clampReach(id, x.s).map((v) => fmt(v, 0)).join("–")))].join(", ");
   return {
     kit: `<button class="figbtn wide" data-fig aria-label="Enlarge">${figKit(f)}</button>`,
     sheet: (() => {
-      const items = kitItems(f);
-      if (!items.length) return `<p class="muted">Choose at least one part.</p>`;
+      if (!items.length) return `<p class="muted">The set is empty: add parts above.</p>`;
       const { sheets, searched } = kitSheets(f);
       const n = items.reduce((a, it) => a + it.count, 0);
       const cm2 = Math.round(sheets.reduce((a, sh) => a + sh.w * sh.h, 0) / 100);
       const status = nest?.running ? `<span class="busy">Searching on this computer: ${nest.tries} layouts tried</span>`
         : searched ? `Best of ${nest!.tries} layouts tried · ${cm2} cm² of sheet <button class="btn small ghost" data-fxnest>Search longer</button>` : "";
-      return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, f)}</button>
+      return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, items)}</button>
         <p class="hint nest-status">${status}</p>
         <p class="kp-files"><button class="btn primary small" data-fxset ${nest?.running ? "disabled" : ""}>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
         <p class="hint">${sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
     })(),
-    info: `<dt>Bolts to buy</dt><dd>${boltCount(f)} × ${boltLength(f)}</dd>
+    info: `<dt>Bolts to buy</dt><dd>${boltCount(items)} × ${boltLength(f)}</dd>
       <dt>Bolt holes</dt><dd>⌀ ${fmt(BOLTS[f.bolt].clear)} mm${cb ? `, heads sunk ${fmt(cb)} mm` : ""}</dd>
-      ${f.cams ? `<dt>Cam reach</dt><dd>${clampReach("cam", f).map((v) => fmt(v, 0)).join("–")} mm from a hole</dd>` : ""}
-      ${f.levers ? `<dt>Lever reach</dt><dd>${clampReach("lever", f).map((v) => fmt(v, 0)).join("–")} mm from a hole</dd>` : ""}`,
+      ${reach("cam") ? `<dt>Cam reach</dt><dd>${reach("cam")} mm from a hole</dd>` : ""}
+      ${reach("lever") ? `<dt>Lever reach</dt><dd>${reach("lever")} mm from a hole</dd>` : ""}`,
     steps: [
-      fig(figSetup({ ...base, stage: 1 }, f), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
-      fig(figSetup({ ...base, stage: 2 }, f), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
-      fig(figSetup({ ...base, stage: 3 }, f), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
-        + (f.cams ? " Cam clamp: turn it by the handle until the round lobe presses the board, then tighten the bolt." : "")
-        + (f.levers ? " Lever clamp: slide it until the nose touches the board, swing it toward square so it presses, then tighten." : "")),
+      fig(figSetup({ ...base, stage: 1 }, f, items), "Bolt the corner stop into the hole grid with three bolts. It stays there for the whole project: every file starts from its inner corner."),
+      fig(figSetup({ ...base, stage: 2 }, f, items), `Push the ${esc(P.base.name)} into the corner until both edges touch the stop.`),
+      fig(figSetup({ ...base, stage: 3 }, f, items), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
+        + (items.some((x) => x.id === "cam") ? " Cam clamp: turn it by the handle until the round lobe presses the board, then tighten the bolt." : "")
+        + (items.some((x) => x.id === "lever") ? " Lever clamp: slide it until the nose touches the board, swing it toward square so it presses, then tighten." : "")),
       fig(figZero("end", "Z = 0", "X0 Y0 on the corner", P.base.color), "Zero X and Y on the stop's inner corner, which is the board's corner. Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
-      fig(figSetup({ ...base, stage: 4 }, f), "Plug boards go in the same corner the same way, so their files line up too."),
+      fig(figSetup({ ...base, stage: 4 }, f, items), "Plug boards go in the same corner the same way, so their files line up too."),
     ].join(""),
     warns: warns.length ? `<ul class="warns">${warns.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "",
   };
@@ -975,26 +987,29 @@ function renderFixing(): string {
     const cur = (["S", "M", "L"] as const).find((k) => Object.entries(SIZES[id][k]).every(([key, v]) => f[key as keyof FixtureSettings] === v));
     return `<span class="seg" role="group" aria-label="Size">${(["S", "M", "L"] as const).map((k) => `<button data-fxsize="${id}:${k}" aria-pressed="${cur === k}">${k}</button>`).join("")}</span>`;
   };
-  const part = (id: PartId, name: string, what: string, count: string, dims: string) => {
-    const n = kitCount(id, f);
-    return `<div class="kitpart">
+  const part = (id: PartId, name: string, what: string, dims: string) => `<div class="kitpart">
       <div class="kp-head"><b>${name}</b>${sizeSeg(id)}</div>
       <p class="hint">${what}</p>
-      ${count}${dims}
-      ${n > 0 ? `<p class="kp-files"><button class="btn small" data-fx="${id}">↓ G-code${n > 1 ? ` (× ${n})` : ""}</button><button class="btn small ghost" data-fxsvg="${id}">SVG</button></p>` : ""}
+      ${dims}
+      <p class="kp-files"><button class="btn small" data-fxadd="${id}">+ Add to set</button><button class="btn small ghost" data-fxsvg="${id}">SVG</button></p>
     </div>`;
-  };
+  const entries = kitEntries();
+  const setList = entries.length
+    ? `<ul class="setlist">${entries.map((e) => `<li><span class="sl-name"><b>${PART_NAMES[e.id]}</b><span class="muted">${sizeLabel(e.id, e.size)}</span></span>
+        <span class="sl-n"><button class="btn small ghost" data-kitstep="${e.uid}:-1" aria-label="One fewer" ${e.count <= 1 ? "disabled" : ""}>−</button><input type="number" min="1" max="50" step="1" value="${e.count}" data-kitcount="${e.uid}" aria-label="How many" /><button class="btn small ghost" data-kitstep="${e.uid}:1" aria-label="One more">+</button></span>
+        <button class="btn small ghost danger" data-kitdel="${e.uid}" aria-label="Remove from the set">✕</button></li>`).join("")}</ul>`
+    : `<p class="muted">Nothing in the set yet: pick a size above and press <b>Add to set</b>.</p>`;
   return `${head(6, "Fixing", "Every board goes into the same corner, held the same way, so all files line up across days of gluing. Cut this kit once from sheet stock; it bolts into your spoilboard's hole grid.")}
     <div class="sec"><h3>1 · The kit <span>cut it on your machine</span></h3>
       <div data-live="fxkit"></div>
       ${numField("fxThick", "Sheet thickness", "Plywood or MDF. Not thicker than your thinnest board, or raise Safe height.", 3, 40, 0.5)}
       ${numField("fxPitch", "Spoilboard hole grid", "Distance between the threaded holes or inserts.", 20, 200, 1)}
       <div class="field"><label>Bolts</label><span class="seg" role="group" aria-label="Bolt size">${bolts}</span><span class="hint">The thread in your spoilboard.</span></div>
-      ${part("corner", "Corner stop", "The board's corner sits in it. One per machine.", numField("fxCorners", "How many", "", 0, 4, 1, "pcs"), numField("fxCornerLen", "Arm length", "From the inner corner.", 40, 400, 5))}
-      ${part("side", "Side stops", "Extend the corner's faces along long boards.", numField("fxSide", "How many", "", 0, 6, 1, "pcs"), numField("fxSideLen", "Length", "", 50, 600, 5))}
-      ${part("cam", "Cam clamps", "Round lobe, curved handle: turn it until the lobe presses the board, then tighten.", numField("fxCams", "How many", "", 0, 8, 1, "pcs"),
+      ${part("corner", "Corner stop", "The board's corner sits in it. One per machine.", numField("fxCornerLen", "Arm length", "From the inner corner.", 40, 400, 5))}
+      ${part("side", "Side stop", "Extends the corner's faces along long boards.", numField("fxSideLen", "Length", "", 50, 600, 5))}
+      ${part("cam", "Cam clamp", "Round lobe, curved handle: turn it until the lobe presses the board, then tighten.",
         numField("fxCamDia", "Lobe diameter", "Bigger lobes reach further from a hole.", 40, 160, 1) + numField("fxCamHandle", "Handle length", "Beyond the lobe.", 30, 200, 5))}
-      ${part("lever", "Lever clamps", "Slot and round nose: slide it to the board, swing it to wedge, then tighten.", numField("fxLevers", "How many", "", 0, 8, 1, "pcs"), numField("fxLeverLen", "Length", "", 80, 400, 5))}
+      ${part("lever", "Lever clamp", "Slot and round nose: slide it to the board, swing it to wedge, then tighten.", numField("fxLeverLen", "Length", "", 80, 400, 5))}
       <details class="more"><summary>Cutter for the kit</summary>
         ${numField("fxTool", "End mill diameter", "", 1, 12, 0.025)}
         ${numField("fxFeed", "Feed", "", 50, 10000, 50, "mm/min")}
@@ -1002,6 +1017,7 @@ function renderFixing(): string {
         ${numField("fxStepdown", "Depth per lap", "Holes and outlines are cut as a continuous ramp, this much deeper each lap.", 0.2, 10, 0.1)}
       </details>
       <dl class="readout" data-live="fxinfo"></dl>
+      <div class="setbox"><h4>The set <span>${entries.reduce((a, e) => a + e.count, 0)} parts</span></h4>${setList}</div>
       <div class="kitset"><h4>Cut the set</h4><div data-live="fxsheet"></div></div>
       <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
       <div data-live="fxwarns"></div>
@@ -1025,7 +1041,7 @@ function downloadFixtureSvg(id: PartId) {
 
 async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement) {
   const f = fxSettings(), s = P.settings;
-  const items = id === "set" ? kitItems(f) : [{ id, count: kitCount(id, f) }];
+  const items = id === "set" ? kitItems(f) : [{ id, count: 1, s: f }];
   const count = items.reduce((a, it) => a + it.count, 0);
   if (!count) return;
   const warn = fxWarnings().find((w) => w.includes("cutter"));
@@ -1891,6 +1907,31 @@ function bindPanel() {
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
     if (t.closest("[data-fxnest]")) { startNest(10000); $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet)); return; }
+    const fxa = t.closest<HTMLElement>("[data-fxadd]")?.dataset.fxadd as PartId | undefined;
+    if (fxa) {
+      const size = sizeOf(fxa, fxSettings()), list = kitEntries();
+      const same = list.find((e) => e.id === fxa && sameSize(e.size, size));
+      if (same) same.count++; else list.push({ uid: newUid(), id: fxa, size, count: 1 });
+      touch(false); renderPanel();
+      toast(`${PART_NAMES[fxa]} (${sizeLabel(fxa, size)}) added to the set`);
+      return;
+    }
+    const kst = t.closest<HTMLElement>("[data-kitstep]")?.dataset.kitstep;
+    if (kst) {
+      const [uid, d] = kst.split(":"), e = kitEntries().find((x) => x.uid === uid);
+      if (e) { e.count = clamp(e.count + Number(d), 1, 50); touch(false); renderPanel(); }
+      return;
+    }
+    const kdel = t.closest<HTMLElement>("[data-kitdel]")?.dataset.kitdel;
+    if (kdel) {
+      const list = kitEntries(), i = list.findIndex((x) => x.uid === kdel);
+      if (i >= 0) {
+        const [gone] = list.splice(i, 1);
+        touch(false); renderPanel();
+        toast(`${PART_NAMES[gone.id]} removed from the set`, { label: "Undo", run: () => { kitEntries().splice(i, 0, gone); touch(false); renderPanel(); } });
+      }
+      return;
+    }
     if (t.closest("[data-fxset]")) { downloadFixture("set", t.closest<HTMLButtonElement>("[data-fxset]")!); return; }
     const fxs = t.closest<HTMLElement>("[data-fxsvg]")?.dataset.fxsvg as PartId | undefined;
     if (fxs) { downloadFixtureSvg(fxs); return; }
@@ -2015,8 +2056,13 @@ function bindPanel() {
 
   panel.onchange = (e) => {
     const t = e.target as HTMLInputElement;
-    // kit numbers: redraw the panel once the value is committed (size buttons, file buttons)
+    // kit numbers: redraw the panel once the value is committed (size buttons)
     if (t.dataset.set?.startsWith("fx") && P.step === "fixing") { const id = t.id; renderPanel(); $<HTMLInputElement>(`#${id}`)?.focus(); return; }
+    if (t.dataset.kitcount) {
+      const e = kitEntries().find((x) => x.uid === t.dataset.kitcount);
+      if (e) { e.count = clamp(Math.round(Number(t.value) || 1), 1, 50); touch(false); renderPanel(); }
+      return;
+    }
     if (t.dataset.task) {
       const key = t.dataset.task;
       if (t.checked) { P.done[key] = Date.now(); P.log.push({ t: Date.now(), text: `Done: ${key}` }); }

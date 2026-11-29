@@ -2,6 +2,7 @@
 // is autosaved to IndexedDB and can be exported to / imported from a file.
 
 import type { Edit } from "./core/edits";
+import type { KitEntry } from "./core/fixtures";
 
 /** A lasso on the image (u,v pairs in 0..1 of the image) that keeps or cuts part of the mask. */
 export interface MaskFix { mode: "keep" | "cut"; pts: number[] }
@@ -27,6 +28,7 @@ export interface Project {
   step: string; // id of the step the user is on
   done: Record<string, number>; // step id -> time it was marked done
   log: { t: number; text: string }[];
+  kit?: KitEntry[]; // the workholding set to cut (Fixing step); filled with a default set on first use
 }
 
 export function newProject(name = "Untitled inlay"): Project {

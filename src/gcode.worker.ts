@@ -72,7 +72,7 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       const sheets = fx.sheets?.length ? fx.sheets : packKit(fx.items, fx.s, fx.maxW, fx.maxH);
       const label = (id: string) => (id === "cam" || id === "lever" ? id + " clamp" : id === "side" ? "side stop" : "corner stop");
       sheets.forEach((sheet, k) => {
-        const job = sheetToolpaths(sheet, fx.s);
+        const job = sheetToolpaths(sheet, fx.items, fx.s);
         const counts = new Map<string, number>();
         for (const p of sheet.parts) counts.set(p.id, (counts.get(p.id) ?? 0) + 1);
         const list = [...counts].map(([id, n]) => `${n} x ${label(id)}`).join(", ");

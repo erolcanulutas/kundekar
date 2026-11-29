@@ -6,7 +6,7 @@
 // smallest wins. Random orders and turn choices are tried until the time runs
 // out, and the layout on the fewest, smallest sheets is kept.
 
-import { kitGap, kitMargin, partDefs, partFootprint, placer, type FixtureSettings, type KitItem, type PartId, type Placement, type Rot, type Sheet } from "./fixtures";
+import { kitGap, kitMargin, partDefs, partFootprint, placer, type FixtureSettings, type KitItem, type Placement, type Rot, type Sheet } from "./fixtures";
 
 const ROTS: Rot[] = [0, 90, 180, 270];
 
@@ -86,40 +86,40 @@ function rng(seed: number) {
  * with every improvement, so a page can show progress.
  */
 export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH: number, budgetMs: number, onBetter?: (r: NestResult) => void, seed = 12345): NestResult {
-  const defs = partDefs(s, s.tool / 2), pad = kitGap(s) / 2, mg = kitMargin(s);
+  const pad = kitGap(s) / 2, mg = kitMargin(s);
+  const defs = items.map((it) => partDefs(it.s, it.s.tool / 2)[it.id]);
   const area = Math.max(1, (maxW - 2 * mg + 2 * pad) * (maxH - 2 * mg + 2 * pad));
   const g = area > 6e5 ? 2 : area > 1.5e5 ? 1.5 : 1; // cell size, mm
   const GW = Math.floor((maxW - 2 * mg + 2 * pad) / g), GH = Math.floor((maxH - 2 * mg + 2 * pad) / g);
 
   // masks per part and turn (outline grown by pad plus most of a cell, so cell centres are conservative)
-  const masks = new Map<PartId, Mask[]>();
-  for (const it of items) {
-    if (masks.has(it.id)) continue;
-    const d = defs[it.id], fp = partFootprint(d, pad + g * 0.75);
-    masks.set(it.id, ROTS.map((rot) => {
-      const at = placer(d, { id: it.id, x: 0, y: 0, rot }), poly: number[] = [];
+  const masks = new Map<number, Mask[]>();
+  for (const [n, it] of items.entries()) {
+    const d = defs[n], fp = partFootprint(d, pad + g * 0.75);
+    masks.set(n, ROTS.map((rot) => {
+      const at = placer(d, { item: n, id: it.id, x: 0, y: 0, rot }), poly: number[] = [];
       for (let i = 0; i < fp.length; i += 2) poly.push(...at(fp[i], fp[i + 1]));
       const turned = rot === 90 || rot === 270;
       const w = d.x1 - d.x0, h = d.y1 - d.y0;
       return buildMask(poly, g, turned ? h : w, turned ? w : h);
     }));
   }
-  const list: PartId[] = [];
-  for (const it of items) for (let k = 0; k < it.count; k++) list.push(it.id);
-  const partArea = (id: PartId) => { const d = defs[id]; return (d.x1 - d.x0) * (d.y1 - d.y0); };
+  const list: number[] = []; // item index per part
+  for (const [n, it] of items.entries()) for (let k = 0; k < it.count; k++) list.push(n);
+  const partArea = (n: number) => { const d = defs[n]; return (d.x1 - d.x0) * (d.y1 - d.y0); };
 
-  const layout = (order: PartId[], rotsFor: (id: PartId, k: number) => Rot[]): { sheets: Sheet[]; score: number } | null => {
+  const layout = (order: number[], rotsFor: (n: number, k: number) => Rot[]): { sheets: Sheet[]; score: number } | null => {
     const sheets: Sheet[] = [];
     let grid = new Grid(GW, GH), cur: Sheet = { w: 0, h: 0, parts: [] };
     sheets.push(cur);
     let usedW = 0, usedH = 0;
     for (let k = 0; k < order.length; k++) {
-      const id = order[k];
+      const n = order[k], id = items[n].id;
       type Cand = { rot: Rot; x: number; y: number; m: Mask; score: number };
       let best = null as Cand | null;
       for (let attempt = 0; attempt < 2 && !best; attempt++) {
-        for (const rot of rotsFor(id, k)) {
-          const m = masks.get(id)![ROTS.indexOf(rot)];
+        for (const rot of rotsFor(n, k)) {
+          const m = masks.get(n)![ROTS.indexOf(rot)];
           const spot = grid.drop(m);
           if (!spot) continue;
           const [x, y] = spot;
@@ -137,12 +137,12 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
       usedW = Math.max(usedW, best.x + best.m.w); usedH = Math.max(usedH, best.y + best.m.h);
       // cell (x, y) corner on the sheet: grid origin is at mg - pad
       const px = mg - pad + best.x * g - best.m.ox, py = mg - pad + best.y * g - best.m.oy;
-      cur.parts.push({ id, x: px, y: py, rot: best.rot });
+      cur.parts.push({ item: n, id, x: px, y: py, rot: best.rot });
     }
     let total = 0;
     for (const sh of sheets) {
       for (const pl of sh.parts) {
-        const m = masks.get(pl.id)![ROTS.indexOf(pl.rot)];
+        const m = masks.get(pl.item)![ROTS.indexOf(pl.rot)];
         sh.w = Math.max(sh.w, pl.x + m.pw + mg); sh.h = Math.max(sh.h, pl.y + m.ph + mg);
       }
       total += sh.w * sh.h;
@@ -166,7 +166,7 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
   consider(layout(byArea, () => ROTS));
   // then random orders (biased toward big parts first) and random turn subsets
   while (performance.now() - t0 < budgetMs) {
-    const order = list.map((id) => ({ id, k: partArea(id) * (0.4 + rand()) })).sort((a, b) => b.k - a.k).map((o) => o.id);
+    const order = list.map((n) => ({ n, k: partArea(n) * (0.4 + rand()) })).sort((a, b) => b.k - a.k).map((o) => o.n);
     if (rand() < 0.3) { const i = Math.floor(rand() * order.length), j = Math.floor(rand() * order.length); [order[i], order[j]] = [order[j], order[i]]; }
     const pick = list.map(() => ROTS.filter(() => rand() < 0.6));
     consider(layout(order, (_id, k) => (pick[k].length ? pick[k] : ROTS)));
