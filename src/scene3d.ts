@@ -49,6 +49,7 @@ export interface RoundStory {
   plug: { board: Board3D; loops: Float32Array[]; parts: Part3D[]; thin: boolean; at: [number, number]; depth: number; keep: { x0: number; y0: number; x1: number; y1: number } } | null; // at: where the flipped plug board's corner lands on the base (base coords, y down)
   mill: boolean;
   vAngle: number;
+  cutout?: Float32Array[]; // last round on a bigger board: the cut-out's tool path (base coords, y down)
 }
 
 /** Cutting the kit itself: one sheet on the bare spoilboard, its parts laid out as nested. */
@@ -892,6 +893,31 @@ export function createViewer(host: HTMLElement): Viewer {
         (surf.userData.rot as THREE.Group).rotation.y = p * 300;
       },
     });
+    if (s.cutout?.length) {
+      // the end mill goes round the piece through the board, then the piece lifts out
+      const cutPlan = toPlan(s.cutout, b.h), top = topNow - s.surface;
+      const cutTrack = pathTrack(cutPlan, top + 0.2, "#2a211a");
+      base.add(cutTrack.line);
+      const piece = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf(cutPlan, simplifyStride(cutPlan, 3000)), { depth: top, bevelEnabled: false }).rotateX(-Math.PI / 2),
+        new THREE.MeshStandardMaterial({ color: b.color, transparent: true, opacity: 0.0, roughness: 0.8 }));
+      piece.castShadow = true;
+      base.add(piece);
+      const resetBefore = reset;
+      reset = () => { resetBefore(); cutTrack.at(0); cutTrack.line.visible = false; piece.visible = false; piece.position.y = 0; };
+      steps.push({
+        title: "Cut out", caption: "End mill: cuts the piece out of the board, through, with small tabs. Cut the tabs and sand them flush.", dur: 5,
+        run: (p) => {
+          surf.visible = false;
+          if (inlay) inlay.visible = !!pl;
+          cutWith(mill, cutTrack, top, 0, seg(p, 0, 0.75));
+          if (p >= 0.75) mill.visible = false;
+          const lift = seg(p, 0.78, 1);
+          piece.visible = lift > 0;
+          (piece.material as THREE.MeshStandardMaterial).opacity = 0.55 * lift;
+          piece.position.y = 25 * lift;
+        },
+      });
+    }
     backFromCloseUp(steps, 0, topNow);
     return steps;
   }

@@ -4,6 +4,7 @@ import {
 } from "./core/machine";
 import { blurPassesFor, loopToPath2D, loopToSvg, type WoodOutline } from "./core/vectorize";
 import { buildRounds, type RoundShape } from "./core/rounds";
+import { pieceOutline } from "./core/toolpaths";
 import type { Edit, PxEdit } from "./core/edits";
 import { removeBackground } from "./ai";
 import { paintSeamlessTile, paintSwatch, seedFor } from "./core/grain";
@@ -915,6 +916,19 @@ function showS3Step(title: string) {
   if (view !== "3d") { view = "3d"; renderStageShell(); setTimeout(go, 500); } else go();
 }
 
+let cutoutMemo: { key: string; loops: Float32Array[] } | null = null;
+/** The cut-out's tool path on the bigger board (base coords), for the 3D view. */
+function cutoutPath(): Float32Array[] | undefined {
+  const plan = roundPlan(), s = P.settings;
+  if (!plan || !work) return undefined;
+  const key = JSON.stringify([jobId, s.cutShape, s.cutRadius, s.cutBand, s.millDia, s.pieceX, s.pieceY, s.stockW, s.stockH]);
+  if (cutoutMemo?.key !== key) {
+    const loops = pieceOutline(work.wMm, work.hMm, s.cutShape, s.cutRadius, s.cutBand, s.millDia / 2, plan.shapes.map((r) => r.pocket));
+    cutoutMemo = { key, loops: onStock(loops.map((l) => Float32Array.from(l))) };
+  }
+  return cutoutMemo.loops;
+}
+
 /** After the last round: cut the piece out of the bigger board. */
 function pieceCard(n: number): string {
   const s = P.settings, T = P.base.thickness - n * s.surfacePerRound, key = "final:cutout", done = !!P.done[key];
@@ -1768,7 +1782,7 @@ function buildStory(): { story: Story; key: string } {
         keep: plugKeep(p, work.wMm, work.hMm).keep,
         parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }], spoilTable()).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts, cb: cbOutlines(pl.s)[pl.id], cbd: cbDepth(pl.s) })); })() : [],
         thin: true, at: [p.at[0] + stock().offX, p.at[1] + stock().dy], depth: s.pocketDepth + s.glueGap,
-      } : null,
+      } : null,      cutout: stock().big && i === plan.shapes.length - 1 ? cutoutPath() : undefined,
     };
     return { story, key: `r:${i}:${jobId}:${kitKey}:${JSON.stringify(s)}` };
   }

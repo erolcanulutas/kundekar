@@ -293,6 +293,15 @@ export function derive(s: MachineSettings, base: Wood, tones: Wood[]): Derived {
   if (s.bigStock && (s.pieceX + s.widthMm > s.stockW - 1 || s.pieceY + s.heightMm > s.stockH - 1)) {
     warnings.push(`The piece (${fmt(s.widthMm, 0)} × ${fmt(s.heightMm, 0)} mm, ${fmt(s.pieceX, 0)} / ${fmt(s.pieceY, 0)} mm in from the corner) doesn't fit on the ${fmt(s.stockW, 0)} × ${fmt(s.stockH, 0)} mm board, with room for the cut-out round it.`);
   }
+  if (s.bigStock) {
+    // how far past the piece the cutters reach: the cut-out's end mill (both its sides of the line), the
+    // artwork band when the edge follows the artwork, and the surfacing (2 mm round the piece + 0.5 mm)
+    const R = s.millDia / 2, cut = (s.cutShape === 2 ? s.cutBand : 0) + 2 * R, surf = 2.5;
+    const need = Math.max(cut, surf) + 0.5;
+    const sides: [string, number][] = [["left", s.pieceX], ["front", s.pieceY], ["right", s.stockW - s.pieceX - s.widthMm], ["back", s.stockH - s.pieceY - s.heightMm]];
+    const short = sides.filter(([, m]) => m < need);
+    if (short.length) warnings.push(`The cut-out reaches ${fmt(need, 1)} mm past the piece, but on the ${short.map(([n, m]) => `${n} only ${fmt(Math.max(0, m), 1)} mm`).join(", ")} of board is left: the end mill would run off the board into the stops or clamps there. Move the piece in (step 1) or use a bigger board.`);
+  }
   const bw = s.bigStock ? s.stockW : s.widthMm, bh = s.bigStock ? s.stockH : s.heightMm;
   if (bw > s.machineX || bh > s.machineY) {
     const turned = bw <= s.machineY && bh <= s.machineX;
