@@ -193,6 +193,7 @@ export function createViewer(host: HTMLElement): Viewer {
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.49;
+  controls.zoomToCursor = true; // the wheel zooms toward what is under the pointer
   scene.add(new THREE.HemisphereLight("#fff6e8", "#3a2f25", 1.4));
   const sun = new THREE.DirectionalLight("#ffffff", 2.2);
   sun.castShadow = true;
@@ -422,7 +423,7 @@ export function createViewer(host: HTMLElement): Viewer {
 
   /** Close-up of the board's corner from low at the front right: the stop's height against the board's. */
   function cornerPose(T: number) {
-    return { pos: new THREE.Vector3(95, T + 34, 125), target: new THREE.Vector3(-12, T * 0.4, 12) };
+    return { pos: new THREE.Vector3(80, T + 40, 105), target: new THREE.Vector3(0, T * 0.8, 0) }; // looking straight at the corner: board, stop and their heights
   }
   /** Move the camera between the overview (k = 0) and the corner close-up (k = 1). */
   function camBlend(T: number, k: number) {
