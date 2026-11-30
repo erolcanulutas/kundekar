@@ -429,15 +429,24 @@ export function figSection(kind: SectionKind, baseColor: string, plugColor: stri
   }
   g += `<path d="${pocket}" fill="${baseColor}" stroke="${INK}" stroke-width="0.8"/>`;
   if (kind === "glue") {
-    g += `<path d="M42 -28L48 -22H72L78 -28" fill="none" stroke="#e8d27a" stroke-width="2.2" stroke-linecap="round"/>`;
-    g += plugBoard(52, true);
-    g += arrow(60, 68, 60, 60, 1.2);
+    // glue spreads along the walls and floor corners as the brush goes round (SMIL, loops)
+    const route = "M41.5 -28.6L47.6 -22.6H72.4L78.5 -28.6", len = 41;
+    g += `<path d="${route}" fill="none" stroke="#e8c34f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="${len}" stroke-dashoffset="${len}">
+      <animate attributeName="stroke-dashoffset" values="${len};0;0" keyTimes="0;0.55;1" dur="3.2s" repeatCount="indefinite"/></path>`;
+    // the brush, tip at its origin, handle up and to the right
+    const brush = `<g transform="rotate(-38)"><path d="M-2.4 0Q0 2.2 2.4 0L2 -7H-2Z" fill="#c9a46b" stroke="${INK}" stroke-width="0.4"/>
+      <rect x="-2.3" y="-11" width="4.6" height="4.2" fill="#a7adb2" stroke="${INK}" stroke-width="0.4"/>
+      <rect x="-1.6" y="-34" width="3.2" height="23" rx="1.4" fill="#8b5a33" stroke="${INK}" stroke-width="0.4"/></g>`;
+    g += `<g>${brush}<animateMotion path="M42 -28.6L47.8 -23H72.2L78 -28.6L72.2 -23H47.8Z" keyPoints="0;0.55;1" keyTimes="0;0.55;1" calcMode="linear" dur="3.2s" repeatCount="indefinite"/></g>`;
+    g += text(60, 6, "brush glue into every corner and crevice", 5, `fill="${INK}" class="figlabel" text-anchor="middle"`);
   } else if (kind === "press") {
     g += plugBoard(31.5, true);
     g += arrow(60, 66, 60, 46, 1.4);
   } else if (kind === "clamp") {
     g += plugBoard(31.5, true);
-    g += `<path d="M14 -50h92v-4H14ZM14 -8h92v-4H14Z" fill="#8a8f93" stroke="${INK}" stroke-width="0.6"/><path d="M18 -54V-8M102 -54V-8" stroke="${INK}" stroke-width="1.4"/>`;
+    // cauls on the plug board's back (top 43.5) and under the base (bottom 12), pulled together by the clamp screws
+    g += `<path d="M14 -43.5h92v-4H14ZM14 -8h92v-4H14Z" fill="#8a8f93" stroke="${INK}" stroke-width="0.6"/><path d="M18 -51V-8M102 -51V-8" stroke="${INK}" stroke-width="1.4"/>`;
+    g += arrow(60, 56, 60, 48.5, 1) + arrow(60, 1, 60, 8.5, 1);
   } else if (kind === "saw") {
     g += plugBoard(31.5, true);
     g += `<path d="M10 -37H112" stroke="${RED}" stroke-width="0.8" stroke-dasharray="3 2"/>`;

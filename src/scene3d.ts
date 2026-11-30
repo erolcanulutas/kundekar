@@ -719,6 +719,30 @@ export function createViewer(host: HTMLElement): Viewer {
     const clearTrack = pathTrack(pocketPlan, topNow + 0.1, "#f1e9da");
     (pocketFill.material as THREE.MeshStandardMaterial).transparent = true;
     const vTrack = pathTrack(pocketPlan, topNow + 0.12, "#e8d27a");
+    // glue: a brush follows the pocket's walls; the pocket takes a wet sheen as it goes
+    const glueTrack = pathTrack(pocketPlan, topNow + 0.6, "#e8c34f");
+    glueTrack.line.visible = false;
+    const glueFill = flatShape(pocketPlan, "#f0d27a", topNow + 0.16, stride);
+    const glueMat = glueFill.material as THREE.MeshStandardMaterial;
+    glueMat.transparent = true; glueMat.roughness = 0.25;
+    base.add(glueFill);
+    const brush = new THREE.Group();
+    {
+      const bristles = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 1.6, 9, 16), mat("#c9a46b"));
+      bristles.position.y = 4.5;
+      const ferrule = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 6, 16), STEEL);
+      ferrule.position.y = 12;
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3, 70, 12), mat("#8b5a33", { roughness: 0.5 }));
+      handle.position.y = 50;
+      const tilt = new THREE.Group();
+      tilt.add(bristles, ferrule, handle);
+      tilt.rotation.z = -0.6; // leaning, like a hand holds it
+      tilt.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+      brush.add(tilt);
+      brush.scale.setScalar(Math.max(1.5, Math.min(3, Math.max(b.w, b.h) / 150))); // big enough to see on the board
+      brush.userData.anim = true;
+    }
+    base.add(brush);
     base.add(clearTrack.line, vTrack.line);
     const mill = spindle("end"), vbit = spindle("v"), surf = spindle("surf");
     world.add(mill, vbit, surf);
@@ -754,6 +778,7 @@ export function createViewer(host: HTMLElement): Viewer {
     reset = () => {
       base.visible = true; base.position.set(70, 60, -70); planeBase(0);
       pocketFill.visible = false; (pocketFill.material as THREE.MeshStandardMaterial).opacity = 1; if (inlay) inlay.visible = false;
+      glueFill.visible = false; glueMat.opacity = 0; brush.visible = false;
       clearTrack.at(0); vTrack.at(0); clearTrack.line.visible = vTrack.line.visible = false;
       park(mill); park(vbit); park(surf);
       hold.g.visible = true;
@@ -815,13 +840,23 @@ export function createViewer(host: HTMLElement): Viewer {
         },
       });
       steps.push({
-        title: "Glue", caption: "Glue the pocket walls, flip the plug board face down and press it in. Clamp and let it cure.", dur: 4,
+        title: "Glue", caption: "Brush glue thinly over the pocket walls and into every corner and crevice, then flip the plug board face down and press it in. Clamp and let it cure.", dur: 7,
         run: (p) => {
           vbit.visible = false; plugWhole!.visible = false; plugCut!.visible = true; plugHold!.g.visible = false;
-          const back = seg(p, 0, 0.25);
+          const back = seg(p, 0, 0.15);
           base.position.set(baseAside.x * (1 - back), 0, 0); hold.g.visible = back > 0.5;
+          // the brush goes round the pocket; the glue builds up behind it
+          const g = seg(p, 0.15, 0.55);
+          brush.visible = g > 0 && g < 1;
+          if (brush.visible) {
+            const at = glueTrack.at(g);
+            brush.position.set(at.x, topNow - s.depth * 0.5, at.z);
+            brush.rotation.y = g * 40;
+          }
+          glueFill.visible = g > 0; glueMat.opacity = 0.65 * g;
           // lift, flip about the plan-y axis (world Z) around the board's centre, land on the pocket
-          const lift = seg(p, 0.25, 0.45), flip = seg(p, 0.45, 0.75), land = seg(p, 0.75, 1);
+          const lift = seg(p, 0.55, 0.67), flip = seg(p, 0.67, 0.85), land = seg(p, 0.85, 1);
+          if (land >= 1) glueFill.visible = false; // under the plug now
           const W = pl.board.w, T = pl.board.t, th = Math.PI * flip, cx = W / 2, cy = T / 2;
           let px = cx - (cx * Math.cos(th) - cy * Math.sin(th));
           let py = 90 * lift + cy - (cx * Math.sin(th) + cy * Math.cos(th));

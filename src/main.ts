@@ -960,7 +960,7 @@ function renderRounds(): string {
            ])}`)}
         ${plugs}
         ${tick(`r${i}:glue`, `${glueNo} · Glue`, `<span data-cure="${i}">${cureText(i)}</span>`, howto(`r${i}:glue`, [
-          [figSection("glue", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Unclamp the base. Spread glue thinly on the pocket walls${r.plugs.length > 1 ? " (all the plugs of this round)" : ""}.`],
+          [figSection("glue", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Unclamp the base. With a small stiff brush, work glue thinly over the pocket walls and into every corner and crevice${r.plugs.length > 1 ? " (the pockets of all this round's plugs)" : ""}: a dry spot shows as a gap after surfacing. Brush the plug's sides too if they look dry.`],
           [figSection("press", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Flip the plug board face down and press it in until it seats on the walls."],
           [figSection("clamp", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Clamp evenly and leave it ${fmt(s.cureHours, 1)} h.`],
         ]))}
