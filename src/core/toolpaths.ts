@@ -592,7 +592,7 @@ export function surfacingToolpaths(wMm: number, hMm: number, mill: MillParams, z
  * Cut through along closed loops (the tool's centre on them): a continuous ramp, one stepdown per lap,
  * a last lap at the bottom, with tabs left standing so the pieces stay put until the end.
  */
-export function profileToolpaths(loops: number[][], thick: number, mill: MillParams): Cut[] {
+export function profileToolpaths(loops: number[][], thick: number, mill: MillParams, zTop = 0): Cut[] {
   const zEnd = -(thick + 0.2);
   const tabH = Math.max(1, Math.min(2.5, thick * 0.3)), tabTop = -thick + tabH, tabLen = 6 + mill.dia;
   const paths: number[][] = [], zs: number[][] = [];
@@ -617,12 +617,45 @@ export function profileToolpaths(loops: number[][], thick: number, mill: MillPar
       for (let i = k === 0 ? 0 : 1; i <= n; i++) {
         const j = (i % n) * 2, s = cum[i];
         const z = k === passes ? zEnd : zEnd * Math.min(1, (k + s / per) / passes);
-        P.push(l[j], l[j + 1]); Z.push(nTabs && inTab(s % per) ? Math.max(z, tabTop) : z);
+        P.push(l[j], l[j + 1]); Z.push(zTop + (nTabs && inTab(s % per) ? Math.max(z, tabTop) : z));
       }
     }
     paths.push(P); zs.push(Z);
   }
-  return paths.length ? [{ z: zEnd, paths, closed: false, zs }] : [];
+  return paths.length ? [{ z: zTop + zEnd, paths, closed: false, zs }] : [];
+}
+
+/**
+ * Cutting the finished piece (w x h, board coords) out of a bigger board: the tool's centre path round
+ * a rectangle (corner radius r), an ellipse, or the artwork (every round's pockets) band mm out.
+ */
+export function pieceOutline(w: number, h: number, shape: number, r: number, band: number, R: number, rounds: Float32Array[][]): number[][] {
+  if (shape === 1) {
+    const a = w / 2 + R, b = h / 2 + R, n = Math.max(64, Math.ceil((Math.PI * (a + b)) / 1));
+    const l: number[] = [];
+    for (let i = 0; i < n; i++) { const t = (i / n) * Math.PI * 2; l.push(w / 2 + a * Math.cos(t), h / 2 + b * Math.sin(t)); }
+    return [l];
+  }
+  if (shape === 2 && rounds.length) {
+    // distance to the union of every round's pockets: the smallest of the distances to each
+    const m = band + R + 3, res = Math.max(0.25, resFor(w + 2 * m, h + 2 * m)); // a cut-out line needs no finer
+    const fs = rounds.filter((l) => l.length).map((l) => signedField(l, -m, -m, w + 2 * m, h + 2 * m, res));
+    if (fs.length) {
+      const f = { ...fs[0], sd: Float32Array.from(fs[0].sd) };
+      for (const g of fs.slice(1)) for (let i = 0; i < f.sd.length; i++) if (g.sd[i] < f.sd[i]) f.sd[i] = g.sd[i];
+      const loops = iso(f, 1, band + R, true, TOL);
+      // only the outer loops: gaps inside the artwork stay part of the piece
+      const inside = (l: number[], x: number, y: number) => { let c = false; for (let i = 0, n = l.length / 2, j = n - 1; i < n; j = i++) { const xi = l[2 * i], yi = l[2 * i + 1], xj = l[2 * j], yj = l[2 * j + 1]; if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c; } return c; };
+      const outer = loops.filter((l, i) => !loops.some((o, j) => j !== i && inside(o, l[0], l[1])));
+      if (outer.length) return outer;
+    }
+  }
+  // rectangle: corners rounded to r, the tool's centre R further out
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2)) + R, l: number[] = [];
+  const corner = (cx: number, cy: number, a0: number) => { for (let k = 0; k <= 8; k++) { const t = a0 + (k / 8) * (Math.PI / 2); l.push(cx + rr * Math.cos(t), cy + rr * Math.sin(t)); } };
+  const i = rr - R; // corner centres sit r in from the piece's corners
+  corner(w - i, h - i, 0); corner(i, h - i, Math.PI / 2); corner(i, i, Math.PI); corner(w - i, i, (3 * Math.PI) / 2);
+  return [l];
 }
 
 export function trimToolpaths(wMm: number, hMm: number, keep: { x0: number; y0: number; x1: number; y1: number }, thick: number, mill: MillParams): Cut[] {

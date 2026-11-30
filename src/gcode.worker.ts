@@ -2,14 +2,14 @@
 // Generates G-code files off the main thread.
 import { writeGcode, type Flavor } from "./core/gcode";
 import { packKit, sheetToolpaths, type FixtureSettings, type KitItem, type Sheet } from "./core/fixtures";
-import { plugToolpaths, pocketToolpaths, surfacingToolpaths, trimToolpaths, type MillParams, type VParams } from "./core/toolpaths";
+import { pieceOutline, plugToolpaths, pocketToolpaths, profileToolpaths, surfacingToolpaths, trimToolpaths, type MillParams, type VParams } from "./core/toolpaths";
 
 /** hit: how far (mm) the cutter reaches past the stock's edge while below the fixtures' top; 0 = clear. */
 export interface GcodeFile { name: string; text: string; seconds: number; hit?: number; strip?: number } // strip: how far the cutter came down along the stop's edges
 
 export interface GcodeRequest {
   id: number;
-  op: "pocket" | "plug" | "surface" | "fixture";
+  op: "pocket" | "plug" | "surface" | "fixture" | "piece";
   fixture?: { items: KitItem[]; s: FixtureSettings; maxW: number; maxH: number; name: string; sheets?: Sheet[] };
   loops: Float32Array[];
   stockW: number;
@@ -43,6 +43,8 @@ export interface GcodeRequest {
   stopEdges?: boolean; // plug board in a low corner stop: along its left and bottom edges stay above the stop
   workOffset?: { x: number; y: number };
   tools?: ToolChange; // one file with tool changes instead of one file per tool
+  shift?: { x: number; y: number }; // base files: the piece sits this far in from X0 Y0 on a bigger board
+  piece?: { shape: number; radius: number; band: number; thick: number; zTop: number; rounds: Float32Array[][] }; // cutting the piece out
 }
 
 /** Tool changes in the files: manual (M6 pauses) or an automatic changer; how the new tool's length is found. */
@@ -106,7 +108,7 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       const out = writeGcode({
         title: `Kundekar - ${q.title}`,
         notes: [`Tool: ${tool}`, q.zeroNote],
-        cuts, stockH: q.stockH, feed, plunge, rpm: q.rpm, safeZ: q.safeZ, approachZ, flavor: q.flavor, workOffset: q.workOffset,
+        cuts, stockH: q.stockH, feed, plunge, rpm: q.rpm, safeZ: q.safeZ, approachZ, flavor: q.flavor, workOffset: q.workOffset, shift: q.shift,
       });
       const lines = out.text.split("\n");
       lines.splice(1, 0, `(Estimated time about ${Math.max(1, Math.round(out.seconds / 60))} min)`);
@@ -136,6 +138,12 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
           add(`4b-plug-${q.wood}-trim-${mm(tm.dia)}mm`, `${mm(tm.dia)} mm flat end mill`, cuts, tm.feed, tm.plunge, 1, () => tm.dia / 2);
         }
       }
+    } else if (q.op === "piece") {
+      // the finished piece out of the bigger board: through, with tabs
+      const pc = q.piece!, m = q.mill!;
+      const loops = pieceOutline(q.stockW, q.stockH, pc.shape, pc.radius, pc.band, m.dia / 2, pc.rounds);
+      const cuts = profileToolpaths(loops, pc.thick, m, pc.zTop);
+      add(`6-cut-out-${mm(m.dia)}mm`, `${mm(m.dia)} mm flat end mill`, cuts, m.feed, m.plunge, pc.zTop + 1, () => m.dia / 2);
     } else if (q.op === "fixture") {
       // one file per sheet; the parts are packed into the work area
       const fx = q.fixture!;

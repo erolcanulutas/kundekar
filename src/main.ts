@@ -624,6 +624,17 @@ function renderImage(): string {
         <span class="hint">Plain base wood around the artwork, e.g. room for registration pins.</span></div>
       ${board ? "" : `<p class="muted" style="font-size:12.5px;margin:4px 0 0">To resize or move the image on a board of fixed size, choose <b>Enter board size</b>.</p>`}
     </div>
+    <div class="sec"><h3>Bigger base board <span>cut the piece out at the end</span></h3>
+      <label class="check"><input type="checkbox" data-act="bigStock" ${s.bigStock ? "checked" : ""} /> My base board is bigger than the piece</label>
+      ${s.bigStock ? `<span class="hint" style="display:block;margin:4px 0 10px">The board goes in the corner stop as it is. Every file works on the piece, this far in from the board's corner (and from the corner stop offset, if you use one), and the last step cuts the piece out.</span>
+        ${numField("stockW", "Board width", "", 20, 5000, 1)}${numField("stockH", "Board height", "", 20, 5000, 1)}
+        ${numField("pieceX", "Piece in from the left", "Leave room for the cut-out (the end mill's width) and the clamps.", 0, 2000, 1)}${numField("pieceY", "Piece in from the front", "", 0, 2000, 1)}
+        <div class="field"><label>Cut out along</label><span class="seg" role="group" aria-label="Cut-out shape">
+          <button data-cutshape="0" aria-pressed="${s.cutShape === 0}">Rectangle</button><button data-cutshape="1" aria-pressed="${s.cutShape === 1}">Ellipse</button><button data-cutshape="2" aria-pressed="${s.cutShape === 2}">Round the artwork</button></span></div>
+        ${s.cutShape === 0 ? numField("cutRadius", "Corner radius", "0 for square corners (they come out rounded to the end mill's radius).", 0, 500, 0.5) : ""}
+        ${s.cutShape === 1 ? `<span class="hint">The ellipse fits the piece's ${fmt(s.widthMm, 0)} × ${fmt(s.heightMm, 0)} mm: equal sides make a circle.</span>` : ""}
+        ${s.cutShape === 2 ? numField("cutBand", "Distance from the artwork", "The edge follows the inlay's outline this far out.", 1, 50, 0.5) : ""}` : ""}
+    </div>
     ${board ? `<div class="sec"><h3>Image on the board</h3>
       <div class="field"><span class="seg" role="group" aria-label="Image placement">${fits.map(([f, l]) => `<button data-fit="${f}" aria-pressed="${s.fit === f}">${l}</button>`).join("")}</span>
       <span class="hint">${fits.find((f) => f[0] === s.fit)![2]}</span></div>
@@ -904,6 +915,47 @@ function showS3Step(title: string) {
   if (view !== "3d") { view = "3d"; renderStageShell(); setTimeout(go, 500); } else go();
 }
 
+/** After the last round: cut the piece out of the bigger board. */
+function pieceCard(n: number): string {
+  const s = P.settings, T = P.base.thickness - n * s.surfacePerRound, key = "final:cutout", done = !!P.done[key];
+  const shape = ["a rectangle" + (s.cutRadius > 0 ? `, corners rounded ${fmt(s.cutRadius)} mm` : ""), "an ellipse", `${fmt(s.cutBand)} mm round the artwork`][s.cutShape] ?? "a rectangle";
+  return `<section class="round sel ${done ? "done" : ""}"><div class="rhead" style="cursor:default"><span class="rn">✂</span><span class="rw">Cut the piece out</span><span class="rs">${done ? "✓ done" : ""}</span></div>
+    <ol class="tasks"><li class="task ${done ? "done" : ""}"><div class="tline"><input type="checkbox" data-task="${key}" ${done ? "checked" : ""} aria-label="Done" /><b>Cut out</b></div>
+      <div class="tdesc">${fmt(s.millDia, 1)} mm end mill, through the ${fmt(T, 1)} mm board and 0.2 mm into what is below, along ${shape}. Small tabs hold the piece: cut them with a knife and sand flush. The shape is set in step 1.</div>
+      <p class="tfiles"><button class="btn small" data-nc="piece">↓ Cut out (end mill)</button></p></li></ol></section>`;
+}
+
+/** The cut-out file for the piece on a bigger board. */
+async function downloadPiece(btn: HTMLButtonElement) {
+  const plan = roundPlan();
+  if (!plan || !work) return;
+  const s = P.settings, st = stock(), n = plan.shapes.length;
+  const miss = missingTool(["mill"]);
+  if (miss) { toast(miss); return; }
+  const mill = { dia: s.millDia, stepover: s.millStepover / 100, stepdown: s.millStepdown, feed: s.millFeed, plunge: s.millPlunge };
+  const xyNote = s.zeroMode ? "X0 Y0 is set by this file from machine coordinates: home the machine first." : "Zero X0 Y0 on the corner stop's inner corner, the board's bottom-left corner.";
+  const req: GcodeRequest = {
+    id: ++gcodeSeq, op: "piece", loops: [], stockW: work.wMm, stockH: work.hMm,
+    v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill,
+    surf: { dia: s.surfDia, stepover: s.surfStepover / 100, stepdown: s.surfStepdown, feed: s.surfFeed, plunge: s.millPlunge },
+    rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
+    prefix: `${fileName(P).replace(".kundekar.json", "")}-`, wood: "", title: `${P.name} - cutting the piece out`,
+    zeroNote: `Stock: the base board, back in the corner stop. ${xyNote} Z0 = its ORIGINAL top surface (it is now ${fmt(n * s.surfacePerRound, 2)} mm lower: touch the top and set Z = ${fmt(-n * s.surfacePerRound, 2)}). Cuts through, with tabs.`,
+    shift: { x: st.offX, y: st.offY }, workOffset: s.zeroMode ? machineZero() : undefined, tools: toolChange(),
+    piece: { shape: s.cutShape, radius: s.cutRadius, band: s.cutBand, thick: P.base.thickness - n * s.surfacePerRound, zTop: -n * s.surfacePerRound, rounds: plan.shapes.map((r) => r.pocket) },
+  };
+  const key = JSON.stringify(["piece", jobId, s, P.base.thickness, n]);
+  let files = gcodeCache.get(key);
+  if (!files) {
+    const res = await generateWith(btn, req);
+    if (!res) return;
+    if (res.error || !res.files?.length) { toast("G-code failed: " + (res.error ?? "no output")); return; }
+    files = res.files; gcodeCache.set(key, files);
+  }
+  download(new Blob([files[0].text], { type: "text/plain" }), files[0].name);
+  toast(`${files[0].name}: about ${Math.max(1, Math.round(files[0].seconds / 60))} min of cutting. Simulate it before running.`);
+}
+
 function renderRounds(): string {
   const plan = roundPlan();
   const intro = head(7, "Rounds", "Each round: cut the pocket, cut the mirrored plug, glue, let it cure, surface flat. Tick each step as you go; progress is saved, so you can come back tomorrow.");
@@ -968,7 +1020,7 @@ function renderRounds(): string {
           howto(`r${i}:base`, [
              holdFor(P.base.thickness).taped
                ? [figTape("press", baseC), `Tape the ${esc(P.base.name)} down, pushed into the ${fmt(holdFor(P.base.thickness).corner)} mm corner stop: blue tape and CA, no clamps (step 6, Thin boards).`]
-               : [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
+               : [figSetup({ W: stock().W, H: stock().H, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
              [figStopHeight(P.base.thickness - i * sr, holdFor(P.base.thickness).corner, baseC), holdFor(P.base.thickness).corner < P.base.thickness - i * sr
                ? `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stays below the board's top, so nothing there is in the cutter's way.`
                : `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stands above the board's top. Keep the cutter away from it, or use a lower stop (step 6).`],
@@ -1005,7 +1057,7 @@ function renderRounds(): string {
                   : "Exact: the base's own top is the reference, wherever the plug ended up."}</span></div>
             <p class="hint" style="margin:6px 0 0">Plug stock only a little thicker than the plug needs (${fmt(s.pocketDepth + s.glueGap + 1, 1)} mm: plug depth + 1 mm) keeps this quick. Thicker stock is better resawn or planed before the plug is cut.</p>`,
           `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>${howto(`r${i}:surface`, [
-            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), holdFor(P.base.thickness).taped ? "Tape the base back down in the corner, the same way round." : "Clamp the base back in the corner, the same way round."],
+            [figSetup({ W: stock().W, H: stock().H, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), holdFor(P.base.thickness).taped ? "Tape the base back down in the corner, the same way round." : "Clamp the base back in the corner, the same way round."],
             fromPlug
               ? [figZeroSurf(true, "Z = 0", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC, covers), `Surfacing bit: touch the top of the plug board and set <b>Z = 0</b>.`]
               : [figZeroSurf(false, zTxt(i), baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC, covers), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
@@ -1027,7 +1079,7 @@ function renderRounds(): string {
       <div class="field" style="margin-top:10px"><label for="f-cureHours">Glue cure time</label><span><input id="f-cureHours" type="number" min="0.5" max="168" step="0.5" value="${s.cureHours}" data-set="cureHours" /><span class="unit">h</span></span></div>
       ${[...d.warnings, ...collisionWarnings()].length ? `<ul class="warns">${[...d.warnings, ...collisionWarnings()].map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
     </div>
-    <div class="sec rounds-list">${cards}</div>
+    <div class="sec rounds-list">${cards}${stock().big ? pieceCard(n) : ""}</div>
     <div class="sec"><p class="muted" style="font-size:12.5px;margin:0">Changing the image, woods or settings after you start cutting changes this plan. Export the project as a backup before you begin. G-code is metric, X0 Y0 at the corner stop. SVG files are in millimetres for other CAM.</p></div>`;
 }
 
@@ -1124,7 +1176,7 @@ function fxWarnings(): string[] {
     w.push(`Cams with a ⌀${fmt(it.s.camDia, 0)} mm lobe reach ${fmt(a, 0)}–${fmt(c, 0)} mm from a hole, less than the ${fmt(f.pitch, 0)} mm grid: on some boards no hole is in reach. A lobe of at least ${fmt(f.pitch + 2 * (pocket(f).dia / 2 + 6), 0)} mm always reaches.`);
   }
   if (!items.some((x) => x.id === "corner")) w.push("The set has no corner stop. Every board is placed against it: add one, or keep the one you already have.");
-  const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
+  const { W, H } = stock();
   const missing = setupLayout(W, H, f, holdItems(P.base.thickness), spoilTable()).missing;
   if (missing) w.push(`${missing} clamp${missing > 1 ? "s don't" : " doesn't"} fit around this board on your spoilboard (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, holes from ${fmt(P.settings.fxHoleOff, 0)} mm in): too many for its size, no hole in reach, or no room left between the board and the table's edge.`);
   return w;
@@ -1211,7 +1263,7 @@ function boltCount(items: KitItem[]) { return items.reduce((a, it) => a + it.cou
 
 function fixingLive(): { kit: string; steps: string; info: string; warns: string; sheet: string } {
   const f = fxSettings();
-  const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
+  const { W, H } = stock();
   const base = { W, H, boardColor: P.base.color, boardLabel: P.base.name, table: spoilTable() };
   const cb = cbDepth(f);
   const warns = fxWarnings();
@@ -1500,6 +1552,15 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     workOffset: s.zeroMode && !plug ? machineZero() : undefined,
     tools: forSim ? undefined : toolChange(), // the 3D run plays the tools one by one
   };
+  const st = stock();
+  if (st.big && !plug) {
+    req.shift = { x: st.offX, y: st.offY };
+    req.fixtureTop = undefined; // the stops and clamps hold the board's edges, well away from the piece
+    if (op === "surface") { // flatten the piece and 2 mm round it, not the whole board
+      const m = 2;
+      req.stockW = work.wMm + 2 * m; req.stockH = work.hMm + 2 * m; req.shift = { x: st.offX - m, y: st.offY - m };
+    }
+  }
   if (!forSim) {
     const need: (keyof ToolChange["t"])[] = op === "surface" ? ["surf"] : s.millOn ? ["mill", "v"] : ["v"];
     const miss = missingTool(need);
@@ -1546,6 +1607,23 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
 
 /** Surfacing from a Z0 on the plug board: this much deeper than planned, in case the plug sits a little high. */
 const SURF_SEAT = 0.2;
+
+/**
+ * The base board as it sits on the machine: the piece alone, or a bigger board with the piece
+ * offX/offY in from its corner (the corner stop's). Board coords of the piece move by (offX, dy).
+ */
+function stock() {
+  const s = P.settings, w = work?.wMm ?? s.widthMm, h = work?.hMm ?? s.heightMm;
+  if (!s.bigStock) return { big: false, W: w, H: h, offX: 0, offY: 0, dy: 0 };
+  const W = Math.max(s.stockW, w), H = Math.max(s.stockH, h);
+  return { big: true, W, H, offX: s.pieceX, offY: s.pieceY, dy: H - h - s.pieceY }; // dy: y down, piece top-left in board coords
+}
+/** Piece loops (y down) -> the bigger board's coords. */
+function onStock(loops: Float32Array[]): Float32Array[] {
+  const st = stock();
+  if (!st.big) return loops;
+  return loops.map((l) => { const o = new Float32Array(l.length); for (let k = 0; k < l.length; k += 2) { o[k] = l[k] + st.offX; o[k + 1] = l[k + 1] + st.dy; } return o; });
+}
 
 /** Tool changes for the files, or undefined for one file per tool. Manual changes fall back to T1, T2, T3, T4. */
 function toolChange(): ToolChange | undefined {
@@ -1677,19 +1755,19 @@ function buildStory(): { story: Story; key: string } {
     const T = P.base.thickness;
     const story: Story = {
       kind: "round", pitch: f.pitch, table, mill: !!s.millOn, vAngle: s.vAngle,
-      base: { w: work.wMm, h: work.hMm, t: T, color: P.base.color },
-      baseParts: parts3d(work.wMm, work.hMm, T), baseThin: holdFor(T).taped,
-      pocket: r.pocket, depth: s.pocketDepth, zTop: i * s.surfacePerRound, surface: s.surfacePerRound,
+      base: { w: stock().W, h: stock().H, t: T, color: P.base.color },
+      baseParts: parts3d(stock().W, stock().H, T), baseThin: holdFor(T).taped,
+      pocket: onStock(r.pocket), depth: s.pocketDepth, zTop: i * s.surfacePerRound, surface: s.surfacePerRound,
       done: plan.shapes.slice(0, i).flatMap((rj) => rj.plugs.map((q) => ({
         color: woods[q.wood].color,
         // un-mirror the plug back onto the base: x = at.x + w - x', y = at.y + y'
-        loops: q.loops.map((l) => { const o = new Float32Array(l.length); for (let k = 0; k < l.length; k += 2) { o[k] = q.at[0] + q.w - l[k]; o[k + 1] = q.at[1] + l[k + 1]; } return o; }),
+        loops: onStock(q.loops.map((l) => { const o = new Float32Array(l.length); for (let k = 0; k < l.length; k += 2) { o[k] = q.at[0] + q.w - l[k]; o[k + 1] = q.at[1] + l[k + 1]; } return o; })),
       }))),
       plug: p ? {
         board: { w: p.w, h: p.h, t: woods[p.wood].thickness, color: woods[p.wood].color }, loops: p.loops,
         keep: plugKeep(p, work.wMm, work.hMm).keep,
         parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }], spoilTable()).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts, cb: cbOutlines(pl.s)[pl.id], cbd: cbDepth(pl.s) })); })() : [],
-        thin: true, at: p.at, depth: s.pocketDepth + s.glueGap,
+        thin: true, at: [p.at[0] + stock().offX, p.at[1] + stock().dy], depth: s.pocketDepth + s.glueGap,
       } : null,
     };
     return { story, key: `r:${i}:${jobId}:${kitKey}:${JSON.stringify(s)}` };
@@ -1711,7 +1789,7 @@ function buildStory(): { story: Story; key: string } {
       key: `k:${k}:${JSON.stringify(sh)}:${kitKey}:${s.fxHold}`,
     };
   }
-  const W = work?.wMm ?? s.widthMm, H = work?.hMm ?? s.heightMm;
+  const { W, H } = stock();
   const tw = fix3d === "thin" ? thinWood() ?? { thickness: 4, color: P.tones[0]?.color ?? P.base.color } : P.base;
   const T = tw.thickness;
   return {
@@ -1830,7 +1908,7 @@ async function loadSim(btn: HTMLButtonElement) {
     if (op === "pocket") {
       run(file.text, { step: stepIx(part === "clear" ? "Clear" : "V-carve"), p0: 0, origin: [0, 0, T], bit: part === "clear" ? "end" : "v",
         dia: part === "clear" ? s.millDia : 2 * D * tan, vAngle: s.vAngle, zTop: -i * sr,
-        paint: { x0: 0, y0: 0, w: work.wMm, h: work.hMm, y: T - i * sr + 0.1, thick: D } });
+        paint: { x0: stock().offX, y0: stock().offY, w: work.wMm, h: work.hMm, y: T - i * sr + 0.1, thick: D } });
     } else if (op === "plug" && story.plug) {
       const pl = story.plug;
       run(file.text, { step: stepIx("Plug"), p0: 0.26, origin: [0, 0, pl.board.t], bit: part === "v" ? "v" : "end",
@@ -2624,6 +2702,7 @@ function bindPanel() {
     const dl = t.closest<HTMLElement>("[data-dl]")?.dataset.dl;
     if (dl) { downloadRoundFile(dl); return; }
     const nc = t.closest<HTMLElement>("[data-nc]")?.dataset.nc;
+    if (nc === "piece") { const b = t.closest<HTMLButtonElement>("[data-nc]")!; if (!stopIfBusy(b)) downloadPiece(b); return; }
     if (nc) { const b = t.closest<HTMLButtonElement>("[data-nc]")!; if (!stopIfBusy(b)) downloadGcode(nc, b); return; }
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
@@ -2738,6 +2817,8 @@ function bindPanel() {
     if (tcb !== undefined) { P.settings.toolChange = Number(tcb); touch(false); renderPanel(); return; }
     const tlb = t.closest<HTMLElement>("[data-toollen]")?.dataset.toollen;
     if (tlb !== undefined) { P.settings.toolLen = Number(tlb); touch(false); renderPanel(); return; }
+    const csb = t.closest<HTMLElement>("[data-cutshape]")?.dataset.cutshape;
+    if (csb !== undefined) { P.settings.cutShape = Number(csb); touch(false); renderPanel(); return; }
     const sz = t.closest<HTMLElement>("[data-surfzero]")?.dataset.surfzero;
     if (sz !== undefined) { P.settings.surfZero = Number(sz); touch(false); renderPanel(); return; }
     const rot = t.closest<HTMLElement>("[data-rot]")?.dataset.rot;
@@ -2852,6 +2933,7 @@ function bindPanel() {
       return;
     }
     if (t.dataset.act === "millOn") { P.settings.millOn = t.checked ? 1 : 0; touch(false); renderPanel(); return; }
+    if (t.dataset.act === "bigStock") { P.settings.bigStock = t.checked ? 1 : 0; touch(false); renderPanel(); refreshLive(); return; }
     if (t.dataset.act === "surfComp") { P.settings.surfComp = t.checked ? 1 : 0; touch(true); renderPanel(); return; }
     if (t.dataset.act === "maskOn") {
       P.maskOn = t.checked;
@@ -2981,7 +3063,7 @@ function sizeChanged(rerender: boolean) {
 }
 
 /** Settings that only go into the G-code files: changing them doesn't redo the image work. */
-const NO_REPROCESS = new Set<string>([...FEED_KEYS, "vDia", "vTip", "vFlutes", "vShank", "millFlutes", "millLen", "millShank", "surfFlutes", "surfShank", "feedPreset", "rpm", "vStep", "surfDia", "toolChange", "toolLen", "tMill", "tV", "tSurf", "tKit", "plugBand"]);
+const NO_REPROCESS = new Set<string>([...FEED_KEYS, "vDia", "vTip", "vFlutes", "vShank", "millFlutes", "millLen", "millShank", "surfFlutes", "surfShank", "feedPreset", "rpm", "vStep", "surfDia", "toolChange", "toolLen", "tMill", "tV", "tSurf", "tKit", "plugBand", "bigStock", "stockW", "stockH", "pieceX", "pieceY", "cutShape", "cutRadius", "cutBand"]);
 
 /** Set the feeds and depths per pass from the bits, at a preset; the fields on the page follow. */
 function applyFeedPreset(k: number, save = true) {
@@ -3011,7 +3093,7 @@ function setSetting(key: NumericSetting, v: number) {
     vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
-    imgRot: [-180, 180], surfZero: [0, 1], toolChange: [0, 2], toolLen: [0, 2], tMill: [0, 999], tV: [0, 999], tSurf: [0, 999], tKit: [0, 999], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
+    imgRot: [-180, 180], surfZero: [0, 1], bigStock: [0, 1], stockW: [20, 5000], stockH: [20, 5000], pieceX: [0, 2000], pieceY: [0, 2000], cutShape: [0, 2], cutRadius: [0, 500], cutBand: [1, 50], toolChange: [0, 2], toolLen: [0, 2], tMill: [0, 999], tV: [0, 999], tSurf: [0, 999], tKit: [0, 999], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };

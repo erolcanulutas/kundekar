@@ -53,6 +53,14 @@ export interface MachineSettings {
   surfStepover: number; // % of diameter
   feedPreset: number;
   surfZero: number;
+  bigStock: number; // 1 = the base board is bigger than the piece: the piece is cut out of it at the end
+  stockW: number; // that board, mm
+  stockH: number;
+  pieceX: number; // the piece's bottom-left corner, this far in from the board's corner (= the corner stop's), mm
+  pieceY: number;
+  cutShape: number; // the cut-out: 0 = rectangle, 1 = ellipse, 2 = round the artwork
+  cutRadius: number; // rectangle: corner radius, mm
+  cutBand: number; // round the artwork: this far out from it, mm
   toolChange: number; // 0 = one file per tool, 1 = manual change at M6, 2 = automatic tool changer
   toolLen: number; // after a change: 0 = the controller's M6 macro measures the tool, 1 = G43 H# offsets, 2 = stop (M0) to touch off Z
   tMill: number; // tool numbers (0 = not set)
@@ -139,6 +147,14 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   surfStepover: 40,
   feedPreset: -1,
   surfZero: 0,
+  bigStock: 0,
+  stockW: 400,
+  stockH: 300,
+  pieceX: 10,
+  pieceY: 10,
+  cutShape: 0,
+  cutRadius: 0,
+  cutBand: 5,
   toolChange: 0,
   toolLen: 0,
   tMill: 0,
@@ -274,9 +290,13 @@ export function derive(s: MachineSettings, base: Wood, tones: Wood[]): Derived {
       warnings.push(`${t.name} is ${fmt(t.thickness)} mm thick; plugs need at least ${fmt(plugDepth + 0.5)} mm (plug depth + 0.5 mm backing).`);
     }
   }
-  if (s.widthMm > s.machineX || s.heightMm > s.machineY) {
-    const turned = s.widthMm <= s.machineY && s.heightMm <= s.machineX;
-    warnings.push(`The board (${fmt(s.widthMm, 0)} × ${fmt(s.heightMm, 0)} mm) is bigger than the machine's work area (${fmt(s.machineX, 0)} × ${fmt(s.machineY, 0)} mm)${turned ? ". Turn the board a quarter: swap width and height in step 1." : "."}`);
+  if (s.bigStock && (s.pieceX + s.widthMm > s.stockW - 1 || s.pieceY + s.heightMm > s.stockH - 1)) {
+    warnings.push(`The piece (${fmt(s.widthMm, 0)} × ${fmt(s.heightMm, 0)} mm, ${fmt(s.pieceX, 0)} / ${fmt(s.pieceY, 0)} mm in from the corner) doesn't fit on the ${fmt(s.stockW, 0)} × ${fmt(s.stockH, 0)} mm board, with room for the cut-out round it.`);
+  }
+  const bw = s.bigStock ? s.stockW : s.widthMm, bh = s.bigStock ? s.stockH : s.heightMm;
+  if (bw > s.machineX || bh > s.machineY) {
+    const turned = bw <= s.machineY && bh <= s.machineX;
+    warnings.push(`The board (${fmt(bw, 0)} × ${fmt(bh, 0)} mm) is bigger than the machine's work area (${fmt(s.machineX, 0)} × ${fmt(s.machineY, 0)} mm)${turned ? ". Turn the board a quarter: swap width and height in step 1." : "."}`);
   }
   // the bits themselves
   const vReach = Math.max(0, (s.vDia - s.vTip) / 2) / tan; // how deep the cone goes

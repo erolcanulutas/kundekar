@@ -19,6 +19,7 @@ export interface GcodeJob {
   approachZ: number; // rapid down to here before plunging (just above the material)
   flavor: Flavor;
   workOffset?: { x: number; y: number }; // machine X/Y of X0 Y0: written as G10 L2 P1 + G54, so no X/Y zeroing is needed
+  shift?: { x: number; y: number }; // the stock's corner this far in from X0 Y0 (a piece inside a bigger board)
 }
 
 export interface GcodeOut {
@@ -38,7 +39,8 @@ const clean = (s: string) => s.replace(/[()]/g, " ").replace(/[^\x20-\x7E]/g, "?
 
 export function writeGcode(job: GcodeJob): GcodeOut {
   const L: string[] = [];
-  const X = (x: number) => x, Y = (y: number) => job.stockH - y;
+  const sx = job.shift?.x ?? 0, sy = job.shift?.y ?? 0;
+  const X = (x: number) => x + sx, Y = (y: number) => job.stockH - y + sy;
   let seconds = 0, cut = 0, moves = 0;
   let cx = 0, cy = 0, cz = job.safeZ;
   const g0 = (x: number | null, y: number | null, z: number | null) => {
