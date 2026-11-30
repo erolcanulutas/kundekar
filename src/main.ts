@@ -216,7 +216,12 @@ async function save() {
 async function loadProject(p: Project) {
   P = p;
   P.settings = { ...DEFAULT_SETTINGS, ...p.settings }; // projects saved before a setting existed
-  const old = p.settings as Partial<typeof P.settings> & { simplify?: number };
+  const old = p.settings as Partial<typeof P.settings> & { simplify?: number; zeroHoleX?: number; zeroHoleY?: number };
+  for (const k of Object.keys(P.done ?? {})) {
+    const m = k.match(/^r(\d+):pocket$/);
+    if (m && P.done[k]) for (const t of ["base", "clear", "v"]) P.done[`r${m[1]}:${t}`] ??= P.done[k];
+  }
+  if (old.zeroX === undefined && old.zeroHoleX !== undefined) { P.settings.zeroX = old.zeroHoleX + ARM / 2; P.settings.zeroY = (old.zeroHoleY ?? 50) + ARM / 2; }
   if (old.minLineMm === undefined && old.simplify) {
     // Before v0.2 the line width was "bit limit × simplification".
     P.settings.minLineMm = Math.round(derive(P.settings, P.base, P.tones).minFeatureFine * old.simplify * 10) / 10;
@@ -641,7 +646,7 @@ function renderMachine(): string {
   const s = P.settings;
   const angles = V_ANGLES.map((a) => `<button data-angle="${a}" aria-pressed="${a === s.vAngle}">${a}°</button>`).join("");
   const tan = Math.tan(((s.vAngle / 2) * Math.PI) / 180);
-  return `${head(3, "Machine & bits", "Your CNC is set up here: its work area, spindle and G-code format, then each bit's size and the feeds it runs at (or pick Careful, Standard or Aggressive and the feeds follow the bits). The depths decide how fine the inlay can be: a V-bit cuts narrower where it cuts shallower, and every surfacing pass shaves earlier inlays thinner.")}
+  return `${head(3, "Machine & bits", "Your CNC is set up here: its work area, spindle, G-code format and how X0 Y0 is found, then each bit's size and the feeds it runs at (or pick Careful, Standard or Aggressive and the feeds follow the bits). The depths decide how fine the inlay can be: a V-bit cuts narrower where it cuts shallower, and every surfacing pass shaves earlier inlays thinner.")}
     <div class="sec"><h3>Your CNC</h3>
       ${numField("machineX", "Work area X", "How far your machine travels left to right.", 50, 5000, 1)}
       ${numField("machineY", "Work area Y", "Front to back. Boards and the kit's sheets are checked against this.", 50, 5000, 1)}
@@ -650,7 +655,14 @@ function renderMachine(): string {
       <div class="field"><label>G-code files</label><span class="seg" role="group" aria-label="G-code flavour">
         <button data-flavor="mach3" aria-pressed="${s.flavor === "mach3"}">Mach3 (.tap)</button><button data-flavor="generic" aria-pressed="${s.flavor === "generic"}">Generic (.nc)</button></span>
         <span class="hint">Metric, absolute, one tool per file, no tool changes. Generic suits GRBL and most controllers.</span></div>
+      <div class="field"><label>X0 Y0</label>
+        <span class="seg" role="group" aria-label="How X0 Y0 is found"><button data-zero="0" aria-pressed="${!s.zeroMode}">Touch off on the corner</button><button data-zero="1" aria-pressed="${!!s.zeroMode}">Corner stop offset</button></span>
+        <span class="hint">${s.zeroMode
+          ? "The corner stop stays bolted down, so its inner corner (where every board's corner sits) has fixed machine coordinates. Find them once: jog to that corner as if touching off and read the machine position (not the work position) off your controller. Every base-board file then sets X0 Y0 itself (G10 L2 P1, G54): home the machine before each file and only touch off Z."
+          : "Before each file, jog to the corner stop's inner corner (the board's corner) and zero X and Y there. Every board goes in the same corner, so it is the same point every time."}</span></div>
+      ${s.zeroMode ? `${numField("zeroX", "Corner stop offset X", "Machine X of the stop's inner corner.", -5000, 5000, 0.01)}${numField("zeroY", "Corner stop offset Y", "Machine Y of the stop's inner corner.", -5000, 5000, 0.01)}` : ""}
     </div>
+    <div class="sec"><h3>Cross-section <span>to scale, top of the base board</span></h3><div data-live="section"></div></div>
     <div class="sec"><h3>V-bit <span>pockets and plugs</span></h3>
       <div class="field"><label>Angle</label><span class="seg" role="group" aria-label="V-bit angle">${angles}</span>
       <span><input type="number" min="10" max="150" step="1" value="${s.vAngle}" data-set="vAngle" aria-label="Custom angle" /><span class="unit">°</span></span>
@@ -663,17 +675,6 @@ function renderMachine(): string {
       ${numField("vPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
       ${numField("vStep", "Contour spacing", "Distance between V-carve passes. Walls come out exact either way; smaller leaves smaller ridges on the floor.", 0.05, 1, 0.05)}
     </div>
-    <div class="sec"><h3>Depths</h3>
-      ${numField("pocketDepth", "Pocket depth", "How deep pockets are cut into the base.", 0.5, 6, 0.1)}
-      ${numField("glueGap", "Glue gap", "Plugs are cut this much deeper so they bottom out on the walls, not the floor.", 0, 2, 0.1)}
-      ${numField("surfacePerRound", "Surfacing per round", "Removed from the base each time you flatten after gluing.", 0.02, 1, 0.01)}
-      ${numField("minRetained", "Thinnest edge kept", "The shallowest inlay edge worth keeping after all surfacing.", 0.1, 3, 0.1)}
-      <label class="check" style="margin:4px 0 4px"><input type="checkbox" data-act="surfComp" ${s.surfComp ? "checked" : ""} /> Make up for surfacing</label>
-      <span class="hint" style="display:block;margin-bottom:10px">V-carved walls lean in, so every 0.1 mm surfaced off moves each inlay edge in by 0.1 × tan(half the bit angle) and lines get thinner. ${s.surfComp
-        ? "On: each round is cut wider by exactly the surfacing still to come over it, so after the last surfacing every line is the width you drew. Thin lines can then go down to the bit's limit for the edge depth alone."
-        : "Off: shapes are cut as drawn and end up thinner by the surfacing; the thinnest line allowed also has to cover all of it."}</span>
-    </div>
-    <div class="sec"><h3>Cross-section <span>to scale, top of the base board</span></h3><div data-live="section"></div></div>
     <div class="sec"><h3>Clearing end mill</h3>
       <label class="check" style="margin-bottom:10px"><input type="checkbox" data-act="millOn" ${s.millOn ? "checked" : ""} /> Clear wide floors with a flat end mill (much faster)</label>
       ${s.millOn ? `${numField("millDia", "Diameter", "", 0.5, 25, 0.025)}
@@ -690,8 +691,18 @@ function renderMachine(): string {
       ${numField("surfFlutes", "Flutes", "Cutting inserts or flutes.", 1, 8, 1, "")}
       ${numField("surfShank", "Shank", "", 1, 20, 0.05)}
       ${numField("surfFeed", "Feed", "", 50, 10000, 50, "mm/min")}
-      ${numField("surfStepdown", "Depth per pass", "The glued plug board stands proud; it is flattened in passes this deep. Saw most of it off first to save time.", 0.05, 5, 0.05)}
+      ${numField("surfStepdown", "Depth per pass", "The glued plug board stands proud; it is flattened in passes this deep.", 0.05, 5, 0.05)}
       ${numField("surfStepover", "Stepover", "", 10, 90, 5, "%")}
+    </div>
+    <div class="sec"><h3>Depths</h3>
+      ${numField("pocketDepth", "Pocket depth", "How deep pockets are cut into the base.", 0.5, 6, 0.1)}
+      ${numField("glueGap", "Glue gap", "Plugs are cut this much deeper so they bottom out on the walls, not the floor.", 0, 2, 0.1)}
+      ${numField("surfacePerRound", "Surfacing per round", "Removed from the base each time you flatten after gluing.", 0.02, 1, 0.01)}
+      ${numField("minRetained", "Thinnest edge kept", "The shallowest inlay edge worth keeping after all surfacing.", 0.1, 3, 0.1)}
+      <label class="check" style="margin:4px 0 4px"><input type="checkbox" data-act="surfComp" ${s.surfComp ? "checked" : ""} /> Make up for surfacing</label>
+      <span class="hint" style="display:block;margin-bottom:10px">V-carved walls lean in, so every 0.1 mm surfaced off moves each inlay edge in by 0.1 × tan(half the bit angle) and lines get thinner. ${s.surfComp
+        ? "On: each round is cut wider by exactly the surfacing still to come over it, so after the last surfacing every line is the width you drew. Thin lines can then go down to the bit's limit for the edge depth alone."
+        : "Off: shapes are cut as drawn and end up thinner by the surfacing; the thinnest line allowed also has to cover all of it."}</span>
     </div>
     <div class="sec"><h3>Feeds and speeds <span>from the bits above</span></h3>
       <div class="field"><span class="seg" role="group" aria-label="Feed preset">${FEED_PRESETS.map((n, k) => `<button data-preset-feed="${k}" aria-pressed="${s.feedPreset === k}">${n}</button>`).join("")}</span>
@@ -832,7 +843,7 @@ function roundPlan() {
 
 function roundTasks(i: number, r: RoundShape): string[] {
   const woods = allWoods();
-  return [`r${i}:pocket`, ...r.plugs.map((p) => `r${i}:plug:${woods[p.wood].uid}`), `r${i}:glue`, `r${i}:surface`];
+  return [`r${i}:base`, ...(P.settings.millOn ? [`r${i}:clear`] : []), `r${i}:v`, ...r.plugs.map((p) => `r${i}:plug:${woods[p.wood].uid}`), `r${i}:glue`, `r${i}:surface`];
 }
 
 function firstOpenRound(shapes: RoundShape[]): number {
@@ -877,6 +888,9 @@ function renderRounds(): string {
   const zTxt = (i: number) => `Z = ${fmt(-i * sr)}`;
   const howto = (key: string, frames: [string, string][]) => `<details class="howto" ${key === nextKey ? "open" : ""}><summary>Show me how</summary>
       <ol class="figs">${frames.map(([svg, cap]) => fig(svg, cap)).join("")}</ol></details>`;
+  let stepNo = 0, lastNo = 0;
+  /** Step numbers as the 3D view counts them; plugs of one round share theirs. */
+  const no = (same = false) => (same ? lastNo : (lastNo = ++stepNo));
   const tick = (key: string, title: string, body: string, extra = "") => `
     <li class="task ${P.done[key] ? "done" : ""}"><label><input type="checkbox" data-task="${key}" ${P.done[key] ? "checked" : ""} /> <b>${title}</b></label>
       <div class="tdesc">${body}</div>${extra}</li>`;
@@ -888,10 +902,12 @@ function renderRounds(): string {
     if (i !== selRound) return `<section class="round ${doneN === keys.length ? "done" : ""}">${head}</section>`;
     const b = bbox(r.pocket);
     const top = T - i * sr;
+    stepNo = 0;
+    const baseNo = no(), clearNo = s.millOn ? no() : 0, vNo = no(), plugNo = no(), glueNo = no(), surfNo = no();
     const plugs = r.plugs.map((p) => {
       const w = woods[p.wood];
       const pk = `r${i}:plug:${w.uid}`;
-      return tick(pk, `Cut the ${esc(w.name)} plug (mirrored)`,
+      return tick(pk, `${plugNo} · Plug: ${esc(w.name)} <span class="muted">(mirrored)</span>`,
         `From a ${fmt(w.thickness)} mm ${esc(w.name)} board at least <b>${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm</b>, taped down anywhere (see the steps). V-bit ${s.vAngle}°, plug depth <b>${fmt(plugD)} mm</b> (pocket + ${fmt(s.glueGap)} mm glue gap). ${fmt(p.areaMm2 / 100, 1)} cm².`,
         `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
            <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>
@@ -910,31 +926,38 @@ function renderRounds(): string {
     }).join("");
     return `<section class="round sel ${doneN === keys.length ? "done" : ""}">${head}
       <ol class="tasks">
-        ${tick(`r${i}:pocket`, `Cut the pocket into the ${esc(P.base.name)}`,
-          `V-bit ${s.vAngle}°, <b>${fmt(D)} mm deep</b> from the current top (${fmt(top)} mm thick): Z <b>${fmt(-(i * sr + D))}</b> from the original top. ${fmt(r.pocketAreaMm2 / 100, 1)} cm², from X ${fmt(b.x0, 0)}–${fmt(b.x1, 0)} and Y ${fmt(b.y0, 0)}–${fmt(b.y1, 0)} mm (board's top-left corner).${s.surfComp ? ` Cut ${fmt((n - i) * sr * Math.tan((s.vAngle / 2) * Math.PI / 180), 2)} mm wider per side for the ${fmt((n - i) * sr, 2)} mm still to be surfaced off: the drawn size comes back after the last surfacing.` : ""}`,
-          `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="pocket:${i}:clear">↓ 1 · Clear (${fmt(s.millDia, 1)} mm end mill)</button>` : ""}
-             <button class="btn small" data-nc="pocket:${i}:v">↓ ${s.millOn ? 2 : 1} · V-carve (${s.vAngle}° V-bit)</button>
-             <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:pocket`, [
+        ${tick(`r${i}:base`, `${baseNo} · Base in`,
+          `${holdFor(P.base.thickness).taped ? "Tape" : "Clamp"} the ${esc(P.base.name)} (${fmt(top)} mm thick now) in the corner stop, the same way round as always. ${s.zeroMode ? `X0 Y0 comes from the corner stop offset (X ${fmt(s.zeroX, 2)}, Y ${fmt(s.zeroY, 2)}): home the machine.` : "X0 Y0 is the stop's inner corner, the board's corner."}`,
+          howto(`r${i}:base`, [
              holdFor(P.base.thickness).taped
                ? [figTape("press", baseC), `Tape the ${esc(P.base.name)} down, pushed into the ${fmt(holdFor(P.base.thickness).corner)} mm corner stop: blue tape and CA, no clamps (step 6, Thin boards).`]
                : [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
              [figStopHeight(P.base.thickness - i * sr, holdFor(P.base.thickness).corner, baseC), holdFor(P.base.thickness).corner < P.base.thickness - i * sr
                ? `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stays below the board's top, so nothing there is in the cutter's way.`
                : `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stands above the board's top. Keep the cutter away from it, or use a lower stop (step 6).`],
-             ...(s.millOn ? [[figZero("end", zTxt(i), xyFig(), baseC), `${fmt(s.millDia, 1)} mm end mill: ${xyHow()}, touch the top and set <b>${zTxt(i)}</b>. Run file 1.`] as [string, string]] : []),
-             [figZero("v", zTxt(i), s.millOn ? null : xyFig(), baseC), `${s.vAngle}° V-bit: ${s.millOn ? "keep X/Y, " : `${xyHow()}, `}touch the top and set <b>${zTxt(i)}</b>. Run file ${s.millOn ? 2 : 1}.`],
+           ]))}
+        ${s.millOn ? tick(`r${i}:clear`, `${clearNo} · Clear`,
+          `${fmt(s.millDia, 1)} mm end mill: clears the wide floors of the pocket, ${fmt(D)} mm deep. ${fmt(r.pocketAreaMm2 / 100, 1)} cm² of pocket, from X ${fmt(b.x0, 0)}–${fmt(b.x1, 0)} and Y ${fmt(b.y0, 0)}–${fmt(b.y1, 0)} mm (board's top-left corner).`,
+          `<p class="tfiles"><button class="btn small" data-nc="pocket:${i}:clear">↓ Clear (${fmt(s.millDia, 1)} mm end mill)</button></p>${howto(`r${i}:clear`, [
+             [figZero("end", zTxt(i), xyFig(), baseC), `${fmt(s.millDia, 1)} mm end mill: ${xyHow()}, touch the top and set <b>${zTxt(i)}</b>. Run the clear file.`],
+           ])}`) : ""}
+        ${tick(`r${i}:v`, `${vNo} · V-carve`,
+          `${s.vAngle}° V-bit: cuts the pocket walls, <b>${fmt(D)} mm deep</b> from the current top: Z <b>${fmt(-(i * sr + D))}</b> from the original top.${s.surfComp ? ` Cut ${fmt((n - i) * sr * Math.tan((s.vAngle / 2) * Math.PI / 180), 2)} mm wider per side for the ${fmt((n - i) * sr, 2)} mm still to be surfaced off: the drawn size comes back after the last surfacing.` : ""}`,
+          `<p class="tfiles"><button class="btn small" data-nc="pocket:${i}:v">↓ V-carve (${s.vAngle}° V-bit)</button>
+             <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:v`, [
+             [figZero("v", zTxt(i), s.millOn ? null : xyFig(), baseC), `${s.vAngle}° V-bit: ${s.millOn ? "keep X/Y, " : `${xyHow()}, `}touch the top and set <b>${zTxt(i)}</b>. Run the V-carve file.`],
              [figThumb(r.pocket, work!.wMm, work!.hMm, baseC, "#3b3027"), "The pocket, seen from above."],
            ])}`)}
         ${plugs}
-        ${tick(`r${i}:glue`, `Glue the plug${r.plugs.length > 1 ? "s" : ""} in and clamp`, `<span data-cure="${i}">${cureText(i)}</span>`, howto(`r${i}:glue`, [
-          [figSection("glue", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Unclamp the base. Spread glue thinly on the pocket walls."],
+        ${tick(`r${i}:glue`, `${glueNo} · Glue`, `<span data-cure="${i}">${cureText(i)}</span>`, howto(`r${i}:glue`, [
+          [figSection("glue", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Unclamp the base. Spread glue thinly on the pocket walls${r.plugs.length > 1 ? " (all the plugs of this round)" : ""}.`],
           [figSection("press", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Flip the plug board face down and press it in until it seats on the walls."],
           [figSection("clamp", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Clamp evenly and leave it ${fmt(s.cureHours, 1)} h.`],
         ]))}
         ${(() => {
           const covers = plugCovers(i), fromPlug = surfFromPlug(i), top = plugTopZ(i) + i * sr; // plug top above today's base top
           const depth = top + sr + (fromPlug ? SURF_SEAT : 0);
-          return tick(`r${i}:surface`, "Surface flat",
+          return tick(`r${i}:surface`, `${surfNo} · Surface`,
           `The file starts at the plug board's top, about ${fmt(top, 1)} mm above the base, and comes down in ${fmt(s.surfStepdown, 2)} mm passes: through the plug board's backing, then ${fmt(sr)} mm of the base${fromPlug ? ` (and ${fmt(SURF_SEAT, 1)} mm more, see below)` : ""}. The board is then ${fmt(T - (i + 1) * sr - (fromPlug ? SURF_SEAT : 0), 2)} mm thick.
             <div style="margin:10px 0 0"><b style="display:block;margin-bottom:6px">Z0 for this file</b><span class="seg" role="group" aria-label="Z0 for surfacing" style="flex-wrap:wrap">
               <button data-surfzero="0" aria-pressed="${!fromPlug}" ${covers ? "disabled" : ""}>Bare base beside the plug</button><button data-surfzero="1" aria-pressed="${fromPlug}">Top of the plug board</button></span>
@@ -961,14 +984,9 @@ function renderRounds(): string {
         <dt>Base after the last round</dt><dd>${fmt(T - n * sr)} mm</dd>
         <dt>Depth the first inlay keeps</dt><dd>≈ ${fmt(D - n * sr)} mm</dd>
         <dt>Z after a bit change</dt><dd>as shown</dd>
+        <dt>X0 Y0</dt><dd>${s.zeroMode ? `corner stop offset X ${fmt(s.zeroX, 2)} · Y ${fmt(s.zeroY, 2)}` : "touch off on the corner"}</dd>
       </dl>
-      <div class="field" style="margin-top:10px"><label>X0 Y0</label>
-        <span class="seg" role="group" aria-label="How X0 Y0 is found"><button data-zero="0" aria-pressed="${!s.zeroMode}">Touch off on the corner</button><button data-zero="1" aria-pressed="${!!s.zeroMode}">Machine coordinates</button></span>
-        <span class="hint">${s.zeroMode
-          ? `The corner stop stays bolted down, so its corner has fixed machine coordinates. Jog the spindle over the bolt in the stop's corner hole once and type its machine X and Y here. Every file then sets X0 Y0 itself (G10 L2 P1, G54) at the bolt + ${ARM / 2} mm, half the stop's ${ARM} mm width: home the machine before each file and only touch off Z.`
-          : "Before each file, jog to the stop's inner corner (the board's corner) and zero X and Y there. Every board goes in the same corner, so it is the same point every time."}</span></div>
-      ${s.zeroMode ? `${numField("zeroHoleX", "Corner bolt, machine X", "", -5000, 5000, 0.01)}${numField("zeroHoleY", "Corner bolt, machine Y", "", -5000, 5000, 0.01)}
-        <dl class="readout"><dt>X0 Y0 in machine coordinates</dt><dd>X ${fmt(machineZero().x, 2)} · Y ${fmt(machineZero().y, 2)}</dd></dl>` : ""}
+      <p class="hint" style="margin:4px 0 0">How X0 Y0 is found is set in step 3, Machine & bits: <button class="btn small ghost" data-goto="machine">change</button></p>
       <div class="field" style="margin-top:10px"><label for="f-cureHours">Glue cure time</label><span><input id="f-cureHours" type="number" min="0.5" max="168" step="0.5" value="${s.cureHours}" data-set="cureHours" /><span class="unit">h</span></span></div>
       ${[...d.warnings, ...collisionWarnings()].length ? `<ul class="warns">${[...d.warnings, ...collisionWarnings()].map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
     </div>
@@ -1034,7 +1052,7 @@ function holdItems(T: number): KitItem[] {
   return h.taped ? [corner] : [corner, ...all.filter((x) => x.id !== "corner")];
 }
 /** Corner of the corner stop in machine coordinates (machine-zero mode). */
-const machineZero = () => ({ x: P.settings.zeroHoleX + ARM / 2, y: P.settings.zeroHoleY + ARM / 2 });
+const machineZero = () => ({ x: P.settings.zeroX, y: P.settings.zeroY });
 /** Texts for zeroing X/Y, by mode. */
 const xyHow = () => (P.settings.zeroMode ? "home the machine (X/Y come from the file)" : "zero X/Y on the corner");
 const xyFig = () => (P.settings.zeroMode ? "X/Y from the file" : "X0 Y0 on the corner");
@@ -1201,7 +1219,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
         : fig(figSetup({ ...base, stage: 3 }, f, hi), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
         + (items.some((x) => x.id === "cam") ? " Cam clamp: turn it by the handle until the round lobe presses the board, then tighten the bolt." : "")
         + (items.some((x) => x.id === "lever") ? " Lever clamp: slide it until the nose touches the board, swing it toward square so it presses, then tighten." : "")),
-      fig(figZero("end", "Z = 0", "X0 Y0 on the corner", P.base.color), "Zero X and Y on the stop's inner corner, which is the board's corner. Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
+      fig(figZero("end", "Z = 0", P.settings.zeroMode ? "X/Y from the file" : "X0 Y0 on the corner", P.base.color), (P.settings.zeroMode ? `X0 Y0 is the corner stop offset (step 3: X ${fmt(P.settings.zeroX, 2)}, Y ${fmt(P.settings.zeroY, 2)}): the files set it themselves, so home the machine first.` : "Zero X and Y on the stop's inner corner, which is the board's corner.") + " Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
       fig(figSetup({ ...base, stage: 4 }, f, hi), "Every round the base goes back into this corner the same way, so the files line up. Plug boards don't need the corner: they are taped down anywhere (section 3)."),
       ]; })(),
     ].join(""),
@@ -2910,7 +2928,7 @@ function setSetting(key: NumericSetting, v: number) {
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     imgRot: [-180, 180], surfZero: [0, 1], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
+    fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);
