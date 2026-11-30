@@ -38,6 +38,7 @@ export interface GcodeRequest {
   title: string;
   zeroNote: string;
   fixtureTop?: number; // Z (in this file's frame) of the top of the corner stop and clamps around the stock
+  cutout?: { band: number; thick: number }; // plug: lower only a band round the plug, then cut the piece out
   trim?: { x0: number; y0: number; x1: number; y1: number; thick: number; mill: MillParams & { feed: number; plunge: number } }; // plug: cut the board down to what lands on the base
   stopEdges?: boolean; // plug board in a low corner stop: along its left and bottom edges stay above the stop
   workOffset?: { x: number; y: number };
@@ -113,10 +114,13 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       if (q.mill) add(`1-pocket-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, q.zTop + 1, millR);
       add(`2-pocket-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, q.zTop + 1, vR(q.zTop));
     } else if (q.op === "plug") {
-      const t = plugToolpaths(q.loops, q.stockW, q.stockH, q.startDepth, q.plugDepth, q.v, q.mill);
+      const t = plugToolpaths(q.loops, q.stockW, q.stockH, q.startDepth, q.plugDepth, q.v, q.mill, q.cutout?.band ?? 0, q.cutout?.thick ?? 0);
       if (q.mill) add(`3-plug-${q.wood}-clear-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.clear, q.mill.feed, q.mill.plunge, 1, millR);
       add(`4-plug-${q.wood}-${vName}`, vTool, t.v, q.vFeed, q.vPlunge, 1, vR(0));
-      if (q.trim) {
+      if (q.cutout && q.mill && t.cutout.length) {
+        q.zeroNote += ` Cuts the plug out of the board ${mm(q.cutout.band)} mm round its shapes, through, with tabs: cut the tabs with a knife; the rest of the board is left for later.`;
+        add(`4b-plug-${q.wood}-cutout-${mm(q.mill.dia)}mm`, `${mm(q.mill.dia)} mm flat end mill`, t.cutout, q.mill.feed, q.mill.plunge, 1, millR);
+      } else if (q.trim) {
         const tm = q.trim.mill;
         const cuts = trimToolpaths(q.stockW, q.stockH, q.trim, q.trim.thick, tm);
         if (cuts.length) {

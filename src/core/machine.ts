@@ -52,7 +52,9 @@ export interface MachineSettings {
   surfStepdown: number;
   surfStepover: number; // % of diameter
   feedPreset: number;
-  surfZero: number; // surfacing Z0: 0 = the bare base beside the plug, 1 = the top of the glued plug board // 0 careful, 1 standard, 2 aggressive: feeds and depths per pass follow the bits; -1 = typed by hand
+  surfZero: number;
+  plugCut: number; // 1 = lower only a band round the plug and cut it out of its board; 0 = lower the whole board
+  plugBand: number; // that band, mm // surfacing Z0: 0 = the bare base beside the plug, 1 = the top of the glued plug board // 0 careful, 1 standard, 2 aggressive: feeds and depths per pass follow the bits; -1 = typed by hand
   safeZ: number;
   zeroMode: number; // 0 = zero X/Y on the board's corner each time, 1 = machine coordinates of the corner stop (G10/G54)
   zeroX: number; // corner stop offset: machine X/Y of the stop's inner corner (the boards' corner)
@@ -130,7 +132,9 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   surfStepdown: 0.5,
   surfStepover: 40,
   feedPreset: -1,
-  surfZero: 0, // projects keep the feeds they had until a preset is chosen
+  surfZero: 0,
+  plugCut: 1,
+  plugBand: 3, // projects keep the feeds they had until a preset is chosen
   safeZ: 5,
   zeroMode: 0,
   zeroX: 70, // with the machine homed to the table corner: first hole 50 mm in, inner corner 20 mm past it

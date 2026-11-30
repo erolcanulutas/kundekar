@@ -918,18 +918,25 @@ function renderRounds(): string {
       const w = woods[p.wood];
       const pk = `r${i}:plug:${w.uid}`;
       return tick(pk, `${plugNo} · Plug: ${esc(w.name)} <span class="muted">(mirrored)</span>`,
-        `From a ${fmt(w.thickness)} mm ${esc(w.name)} board at least <b>${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm</b>, taped down anywhere (see the steps). V-bit ${s.vAngle}°, plug depth <b>${fmt(plugD)} mm</b> (pocket + ${fmt(s.glueGap)} mm glue gap). ${fmt(p.areaMm2 / 100, 1)} cm².`,
+        `From a ${fmt(w.thickness)} mm ${esc(w.name)} board at least <b>${fmt(p.w, 0)} × ${fmt(p.h, 0)} mm</b>, taped down anywhere (see the steps). V-bit ${s.vAngle}°, plug depth <b>${fmt(plugD)} mm</b> (pocket + ${fmt(s.glueGap)} mm glue gap). ${fmt(p.areaMm2 / 100, 1)} cm².
+          ${s.millOn ? `<div class="zpick"><b>Around the plug</b><span class="seg" role="group" aria-label="Around the plug">
+            <button data-plugcut="1" aria-pressed="${!!s.plugCut}">Cut it out</button><button data-plugcut="0" aria-pressed="${!s.plugCut}">Lower the whole board</button></span>
+            <span class="hint">${s.plugCut
+              ? `Only a band ${fmt(s.plugBand)} mm wide round the plug's shapes is lowered, then the end mill cuts the piece out of the board, with tabs. Much less clearing, and the rest of the board stays whole for another plug.`
+              : "Everything round the plug's shapes is lowered to the plug depth, out to the board's edges. Slower, and the board is used up."}</span>
+            ${s.plugCut ? numField("plugBand", "Band round the plug", "", 1, 10, 0.5) : ""}</div>` : ""}`,
         `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
            <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>
-           ${plugKeep(p, work!.wMm, work!.hMm).trim ? `<button class="btn small" data-nc="plug:${i}:trim:${p.wood}">↓ Trim (end mill)</button>` : ""}
+           ${cutsOut() ? `<button class="btn small" data-nc="plug:${i}:cutout:${p.wood}">↓ Cut out (end mill)</button>` : plugKeep(p, work!.wMm, work!.hMm).trim ? `<button class="btn small" data-nc="plug:${i}:trim:${p.wood}">↓ Trim (end mill)</button>` : ""}
            <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>${howto(pk, [
              w.thickness < THIN_MM
                ? [figTape("press", w.color), `Tape the ${fmt(w.thickness)} mm ${esc(w.name)} board into the ${fmt(plugStop(w.thickness).thick)} mm corner stop: blue tape and CA (step 6, Thin boards), no clamps. Along the stop's two edges the cutter stays above the stop and leaves a thin strip, low enough to clear the base when you glue.${plugStop(w.thickness).inSet ? "" : ` The set has no corner stop this low yet: add a ${fmt(plugStop(w.thickness).thick)} mm one in step 6.`}`]
-               : [figTape("carpet", w.color), `Tape the ${esc(w.name)} board down anywhere on the spoilboard, carpet tape or blue tape and CA. No corner stop or clamps at its edges: the clearing pass runs right to them. Where the plug sits doesn't matter, it finds its own way into the pocket.`],
+               : [figTape("carpet", w.color), `Tape the ${esc(w.name)} board down anywhere on the spoilboard, carpet tape or blue tape and CA. ${cutsOut() ? "The files only work round the plug, so the board can be bigger than it needs to be; keep the corner stop and clamps away from the plug." : "No corner stop or clamps at its edges: the clearing pass runs right to them."} Where the plug sits doesn't matter, it finds its own way into the pocket.`],
              ...(s.millOn ? [[figZero("end", "Z = 0", "X0 Y0 on its corner", w.color), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the plug board's own bottom-left corner, Z on its top. Run the clear file.`] as [string, string]] : []),
              [figZero("v", "Z = 0", s.millOn ? null : "X0 Y0 on its corner", w.color), `${s.vAngle}° V-bit${s.millOn ? ": keep X/Y, touch the top again, Z = 0" : ": zero X/Y on the plug board's corner, Z on its top"}. Run the V-carve file.`],
              [figThumb(p.loops, p.w, p.h, "#b9a98d", w.color), "The plug stands up, already mirrored."],
-             ...(plugKeep(p, work!.wMm, work!.hMm).trim ? [[figThumb(p.loops, p.w, p.h, "#b9a98d", w.color, "Trim", plugKeep(p, work!.wMm, work!.hMm).keep),
+             ...(cutsOut() ? [[figThumb(p.loops, p.w, p.h, "#b9a98d", w.color, "Cut out"), `Run the cut-out file with the end mill: it cuts through ${fmt(s.plugBand)} mm round the plug's shapes and leaves small tabs. Cut the tabs with a knife and lift the piece out; the rest of the board is left for later.`] as [string, string]] : []),
+             ...(!cutsOut() && plugKeep(p, work!.wMm, work!.hMm).trim ? [[figThumb(p.loops, p.w, p.h, "#b9a98d", w.color, "Trim", plugKeep(p, work!.wMm, work!.hMm).keep),
                `Run the trim file with the end mill: it cuts off the hatched edges, which would stick out past the base when the plug is glued. Small tabs hold them until the end: cut the tabs with a knife.`] as [string, string]] : []),
              [figTape("lift", w.color), "Lift the plug board off with a putty knife and peel the tape."],
            ])}`);
@@ -1463,7 +1470,8 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     // the top of whatever holds this board, in this file's Z (Z0 = the plug board's top, or the base's original top)
     fixtureTop: plug ? (woods[plug.wood].thickness < THIN_MM ? plugStop(woods[plug.wood].thickness).thick - woods[plug.wood].thickness : undefined) : holdFor(P.base.thickness).h - P.base.thickness,
     stopEdges: !!plug && woods[plug.wood].thickness < THIN_MM, // keep the cutter above the corner stop along its two edges
-    trim: plug && plugKeep(plug, work.wMm, work.hMm).trim ? {
+    cutout: plug && cutsOut() ? { band: s.plugBand, thick: woods[plug.wood].thickness } : undefined,
+    trim: plug && !cutsOut() && plugKeep(plug, work.wMm, work.hMm).trim ? {
       ...plugKeep(plug, work.wMm, work.hMm).keep, thick: woods[plug.wood].thickness,
       mill: { dia: s.millDia, stepover: s.millStepover / 100, stepdown: s.millStepdown, feed: s.millFeed, plunge: s.millPlunge },
     } : undefined,
@@ -1489,6 +1497,7 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
   const want = part === "clear" ? files.find((f) => f.name.includes("-clear-"))
     : part === "v" ? files.find((f) => /-V\d+\./.test(f.name))
     : (part as string) === "trim" ? files.find((f) => f.name.includes("-trim-"))
+    : (part as string) === "cutout" ? files.find((f) => f.name.includes("-cutout-"))
     : files[0];
   if (!want) {
     toast(part === "clear" ? "No floor here is wide enough for the end mill: only the V-carve file is needed." : "Nothing to cut in this file.");
@@ -1508,6 +1517,8 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
 
 /** Surfacing from a Z0 on the plug board: this much deeper than planned, in case the plug sits a little high. */
 const SURF_SEAT = 0.2;
+/** Plugs are cut out of their boards (a band round them lowered, then cut through), which needs the end mill. */
+const cutsOut = () => !!P.settings.plugCut && !!P.settings.millOn;
 /**
  * How high the glued plug board's top stands above the base's ORIGINAL top in round i: its thickness
  * less how far its face goes into the pocket (the start depth, less what surfacing make-up widened).
@@ -1711,7 +1722,8 @@ function simOptions(): { value: string; label: string }[] {
     const w = woods[p.wood].name;
     if (s.millOn) o.push({ value: `plug:${i}:clear:${p.wood}`, label: `${w} plug · clear` });
     o.push({ value: `plug:${i}:v:${p.wood}`, label: `${w} plug · V-carve` });
-    if (plugKeep(p, work.wMm, work.hMm).trim) o.push({ value: `plug:${i}:trim:${p.wood}`, label: `${w} plug · trim` });
+    if (cutsOut()) o.push({ value: `plug:${i}:cutout:${p.wood}`, label: `${w} plug · cut out` });
+    else if (plugKeep(p, work.wMm, work.hMm).trim) o.push({ value: `plug:${i}:trim:${p.wood}`, label: `${w} plug · trim` });
   }
   o.push({ value: `surface:${i}:surface`, label: "Surfacing" });
   return o;
@@ -1776,7 +1788,7 @@ async function loadSim(btn: HTMLButtonElement) {
       const pl = story.plug;
       run(file.text, { step: stepIx("Plug"), p0: 0.26, origin: [0, 0, pl.board.t], bit: part === "v" ? "v" : "end",
         dia: part === "v" ? 2 * pl.depth * tan : s.millDia, vAngle: s.vAngle, zTop: 0,
-        paint: { x0: 0, y0: 0, w: pl.board.w, h: pl.board.h, y: pl.board.t + 0.1, thick: part === "trim" ? pl.board.t : pl.depth } });
+        paint: { x0: 0, y0: 0, w: pl.board.w, h: pl.board.h, y: pl.board.t + 0.1, thick: part === "trim" || part === "cutout" ? pl.board.t : pl.depth } });
     } else {
       run(file.text, { step: stepIx("Surface"), p0: 0, origin: [0, 0, T + (surfFromPlug(i) ? plugTopZ(i) : 0)], bit: "surf", dia: s.surfDia, vAngle: s.vAngle, zTop: 1e6 });
     }
@@ -2673,6 +2685,8 @@ function bindPanel() {
     const angle = t.closest<HTMLElement>("[data-angle]")?.dataset.angle;
     const s3go = t.closest<HTMLElement>("[data-s3go]")?.dataset.s3go;
     if (s3go !== undefined) { if (s3go) showS3Step(s3go); return; }
+    const pc = t.closest<HTMLElement>("[data-plugcut]")?.dataset.plugcut;
+    if (pc !== undefined) { P.settings.plugCut = Number(pc); touch(false); renderPanel(); return; }
     const sz = t.closest<HTMLElement>("[data-surfzero]")?.dataset.surfzero;
     if (sz !== undefined) { P.settings.surfZero = Number(sz); touch(false); renderPanel(); return; }
     const rot = t.closest<HTMLElement>("[data-rot]")?.dataset.rot;
@@ -2946,7 +2960,7 @@ function setSetting(key: NumericSetting, v: number) {
     vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
-    imgRot: [-180, 180], surfZero: [0, 1], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
+    imgRot: [-180, 180], surfZero: [0, 1], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };

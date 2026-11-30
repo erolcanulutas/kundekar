@@ -467,13 +467,16 @@ function linkOnSurface(cuts: Cut[], f: Field, sign: 1 | -1, depthOf: (v: number)
       // the link, sampled along the surface
       const sx = xy[0], sy = xy[1], L = Math.sqrt(bd), steps = Math.max(1, Math.ceil(L / (res * 0.7)));
       for (let s = 1; s < steps; s++) { const t = s / steps, x = ex + (sx - ex) * t, y = ey + (sy - ey) * t; cur.xy.push(x, y); cur.z.push(zAt(x, y)); }
-      cur.xy.push(...xy); cur.z.push(...z);
+      for (let k = 0; k < xy.length; k++) cur.xy.push(xy[k]); // no spread: these arrays get long
+      for (let k = 0; k < z.length; k++) cur.z.push(z[k]);
     } else {
       cur = { xy: xy.slice(), z: z.slice() };
       chains.push(cur);
     }
   }
-  return [{ z: Math.min(...chains.map((c) => Math.min(...c.z))), paths: chains.map((c) => c.xy), closed: false, zs: chains.map((c) => c.z) }];
+  let zMin = Infinity;
+  for (const c of chains) for (const v of c.z) if (v < zMin) zMin = v;
+  return [{ z: zMin, paths: chains.map((c) => c.xy), closed: false, zs: chains.map((c) => c.z) }];
 }
 
 /**
@@ -522,7 +525,7 @@ export function pocketToolpaths(loops: Float32Array[], depth: number, v: VParams
  * Plug on its own board (wMm x hMm), cut face down. Everything around the plug
  * shapes is lowered to plugDepth so the board clears the base when glued.
  */
-export function plugToolpaths(loops: Float32Array[], wMm: number, hMm: number, startDepth: number, plugDepth: number, v: VParams, mill: MillParams | null) {
+export function plugToolpaths(loops: Float32Array[], wMm: number, hMm: number, startDepth: number, plugDepth: number, v: VParams, mill: MillParams | null, band = 0, thick = 0) {
   const tan = Math.tan(((v.angle / 2) * Math.PI) / 180);
   const R = mill ? mill.dia / 2 : 0;
   const m = R + 1;
@@ -540,7 +543,12 @@ export function plugToolpaths(loops: Float32Array[], wMm: number, hMm: number, s
   const clear: Cut[] = [];
   if (mill) {
     const levels: number[][][] = [];
-    for (let l = (Pd - S) * tan + R; l <= f.maxSd; l += mill.dia * mill.stepover) {
+    const reachOut = band > 0 ? band : f.maxSd; // cut out: only the band around the plug is lowered
+    const l0 = (Pd - S) * tan + R, dl = mill.dia * mill.stepover;
+    const ls: number[] = [];
+    for (let l = l0; l <= reachOut + 1e-9; l += dl) ls.push(l);
+    if (band > 0 && (!ls.length || ls[ls.length - 1] < band - 0.01)) ls.push(Math.max(l0, band)); // the band's outer edge exactly
+    for (const l of ls) {
       const paths = iso(f, 1, l, true, TOL);
       if (paths.length) levels.push(paths);
     }
@@ -550,9 +558,11 @@ export function plugToolpaths(loops: Float32Array[], wMm: number, hMm: number, s
       for (const paths of levels) clear.push({ z, paths, closed: true }); // from the plugs outwards
     }
   }
-  const ideal = (sd: number) => Math.min(Pd, Math.max(0, S + sd / tan));
+  // beyond the band (when cutting out) the board stays as it is: nothing to clean up there
+  const ideal = (sd: number) => (band > 0 && mill && sd > band ? 0 : Math.min(Pd, Math.max(0, S + sd / tan)));
   const left = leftoverCuts(f, 1, { v: vcuts, clear, R }, tan, ideal, 0);
-  return { v: linkOnSurface([...chainLevels(vcuts, v.step), ...left], f, 1, ideal, 0), clear };
+  const cutout = band > 0 && mill && thick > 0 ? profileToolpaths(iso(f, 1, band + R, true, TOL), thick, mill) : [];
+  return { v: linkOnSurface([...chainLevels(vcuts, v.step), ...left], f, 1, ideal, 0), clear, cutout };
 }
 
 /**
@@ -578,6 +588,43 @@ export function surfacingToolpaths(wMm: number, hMm: number, mill: MillParams, z
  * `keep` (board coords, y down) that lies inside it, the cutter on the waste side. Each line is
  * one continuous path, ramping down a step per run and back, with tabs on the last passes.
  */
+/**
+ * Cut through along closed loops (the tool's centre on them): a continuous ramp, one stepdown per lap,
+ * a last lap at the bottom, with tabs left standing so the pieces stay put until the end.
+ */
+export function profileToolpaths(loops: number[][], thick: number, mill: MillParams): Cut[] {
+  const zEnd = -(thick + 0.2);
+  const tabH = Math.max(1, Math.min(2.5, thick * 0.3)), tabTop = -thick + tabH, tabLen = 6 + mill.dia;
+  const paths: number[][] = [], zs: number[][] = [];
+  for (const l0 of loops) {
+    if (l0.length < 6) continue;
+    // points at most 1 mm apart, so ramps and tabs land where they should
+    const l: number[] = [];
+    for (let i = 0, n = l0.length / 2; i < n; i++) {
+      const ax = l0[2 * i], ay = l0[2 * i + 1], bx = l0[(2 * i + 2) % l0.length], by = l0[(2 * i + 3) % l0.length];
+      const k = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay)));
+      for (let s = 0; s < k; s++) l.push(ax + ((bx - ax) * s) / k, ay + ((by - ay) * s) / k);
+    }
+    const n = l.length / 2, cum = [0];
+    for (let i = 1; i <= n; i++) cum.push(cum[i - 1] + Math.hypot(l[(i % n) * 2] - l[(i - 1) * 2], l[(i % n) * 2 + 1] - l[(i - 1) * 2 + 1]));
+    const per = cum[n];
+    if (per < 1) continue;
+    const nTabs = per < 30 ? 0 : Math.max(3, Math.round(per / 80));
+    const inTab = (s: number) => { for (let k = 0; k < nTabs; k++) if (Math.abs(s - ((k + 0.5) * per) / nTabs) <= tabLen / 2) return true; return false; };
+    const passes = Math.max(1, Math.ceil(-zEnd / mill.stepdown - 1e-9));
+    const P: number[] = [], Z: number[] = [];
+    for (let k = 0; k <= passes; k++) {
+      for (let i = k === 0 ? 0 : 1; i <= n; i++) {
+        const j = (i % n) * 2, s = cum[i];
+        const z = k === passes ? zEnd : zEnd * Math.min(1, (k + s / per) / passes);
+        P.push(l[j], l[j + 1]); Z.push(nTabs && inTab(s % per) ? Math.max(z, tabTop) : z);
+      }
+    }
+    paths.push(P); zs.push(Z);
+  }
+  return paths.length ? [{ z: zEnd, paths, closed: false, zs }] : [];
+}
+
 export function trimToolpaths(wMm: number, hMm: number, keep: { x0: number; y0: number; x1: number; y1: number }, thick: number, mill: MillParams): Cut[] {
   const R = mill.dia / 2, zEnd = -(thick + 0.2);
   const tabH = Math.max(1, Math.min(2.5, thick * 0.3)), tabTop = -thick + tabH, tabLen = 6 + mill.dia;
