@@ -23,7 +23,7 @@ import type { JobRequest, JobResponse } from "./worker";
 import type { Tone } from "./core/simplify";
 import type { Part3D, SimSpec, StepInfo, Story, Viewer } from "./scene3d";
 import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, placer, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
-import { type SpoilTable, cbOutlines, figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
+import { type SpoilTable, cbOutlines, figZeroSurf, figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
 
@@ -969,9 +969,9 @@ function renderRounds(): string {
           const depth = top + sr + (fromPlug ? SURF_SEAT : 0);
           return tick(`r${i}:surface`, `${surfNo} · Surface`,
           `The file starts at the plug board's top, about ${fmt(top, 1)} mm above the base, and comes down in ${fmt(s.surfStepdown, 2)} mm passes: through the plug board's backing, then ${fmt(sr)} mm of the base${fromPlug ? ` (and ${fmt(SURF_SEAT, 1)} mm more, see below)` : ""}. The board is then ${fmt(T - (i + 1) * sr - (fromPlug ? SURF_SEAT : 0), 2)} mm thick.
-            <div style="margin:10px 0 0"><b style="display:block;margin-bottom:6px">Z0 for this file</b><span class="seg" role="group" aria-label="Z0 for surfacing" style="flex-wrap:wrap">
+            <div class="zpick"><b>Z0 for this file</b><span class="seg" role="group" aria-label="Z0 for surfacing">
               <button data-surfzero="1" aria-pressed="${fromPlug}">Top of the plug board</button><button data-surfzero="0" aria-pressed="${!fromPlug}" ${covers ? "disabled" : ""}>Bare base beside the plug</button></span>
-              <span class="hint" style="display:block;margin-top:6px">${covers
+              <span class="hint">${covers
                 ? `The plug board covers the whole base, so there is no bare base to touch: Z0 goes on the plug board's top. How high it sits depends on how far the plug went in; the file goes ${fmt(SURF_SEAT, 1)} mm deeper than planned (${fmt(depth, 2)} mm in all) so the base is surely reached.`
                 : fromPlug
                   ? `Touch the plug board's top. How high it sits depends on how far the plug went in, so the file goes ${fmt(SURF_SEAT, 1)} mm deeper than planned (${fmt(depth, 2)} mm in all). The base reference is exact; use this when the base is hard to reach.`
@@ -980,8 +980,8 @@ function renderRounds(): string {
           `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>${howto(`r${i}:surface`, [
             [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), holdFor(P.base.thickness).taped ? "Tape the base back down in the corner, the same way round." : "Clamp the base back in the corner, the same way round."],
             fromPlug
-              ? [figZero("surf", "Z = 0", null, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Surfacing bit: touch the top of the plug board and set <b>Z = 0</b>.`]
-              : [figZero("surf", zTxt(i), null, baseC), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
+              ? [figZeroSurf(true, "Z = 0", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC, covers), `Surfacing bit: touch the top of the plug board and set <b>Z = 0</b>.`]
+              : [figZeroSurf(false, zTxt(i), baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC, covers), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
             [figSection("surface", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Run the surfacing file: the board is flat again."],
           ])}`);
         })()}

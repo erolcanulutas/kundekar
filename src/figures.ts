@@ -333,6 +333,29 @@ export function figZero(bit: Bit, zText: string, xyText: string | null, boardCol
   return g + "</svg>";
 }
 
+/**
+ * Zeroing the surfacing bit, in section: the base with the plug board glued on top (its V shapes
+ * down in the pocket), and the bit touching either the bare base beside it or the plug board's top.
+ */
+export function figZeroSurf(onPlug: boolean, zText: string, baseColor: string, plugColor: string, covers: boolean): string {
+  const f = { x0: 0, y0: 0, x1: 120, y1: 70 };
+  let g = svgOpen(f, "fig mini", onPlug ? "Zeroing on the plug board" : "Zeroing on the bare base");
+  const px0 = covers ? 6 : 40; // the plug board's left edge
+  g += `<rect x="6" y="-24" width="108" height="16" fill="${baseColor}" stroke="${INK}" stroke-width="0.8"/>`;
+  // the plug board, glued on: its backing above the base, its shapes down in the pocket
+  let teeth = "";
+  for (const [a, b] of [[px0 + 10, px0 + 26], [px0 + 36, px0 + 46], [px0 + 54, px0 + 68]]) if (b < 112) teeth += `M${a} -24L${a + 3} -19H${b - 3}L${b} -24Z`;
+  g += `<path d="${teeth}" fill="${plugColor}" stroke="${INK}" stroke-width="0.6"/>`;
+  g += `<rect x="${px0}" y="-31" width="${114 - px0}" height="7" fill="${plugColor}" stroke="${INK}" stroke-width="0.8"/>`;
+  g += text(6, 4, "base", 5, `fill="${INK}" class="figlabel"`) + text(114, 4, "plug board glued on", 5, `fill="${INK}" class="figlabel" text-anchor="end"`);
+  const bx = onPlug ? 80 : 22, tip = onPlug ? 31 : 24;
+  g += bitShape("surf", bx, tip);
+  g += `<path d="M${bx - 18} ${-tip}H${bx + 18}" stroke="${RED}" stroke-width="0.8" stroke-dasharray="2 1.5"/>`;
+  g += text(onPlug ? 6 : 42, 56, zText, 7, `fill="${RED}" class="figlabel mono" font-weight="600"`);
+  g += text(onPlug ? 6 : 42, 46, onPlug ? "on the plug board's top" : "on the bare base", 5.5, `fill="${INK}" class="figlabel"`);
+  return g + "</svg>";
+}
+
 function bitShape(bit: Bit, x: number, tipY: number): string {
   // drawn with the tip at (x, tipY) in y-up units
   const shank = (w: number, top: number) => `<rect x="${n1(x - w / 2)}" y="${n1(-(top))}" width="${n1(w)}" height="${n1(top - tipY - 12)}" fill="#8a8f93" stroke="${INK}" stroke-width="0.6"/>`;
