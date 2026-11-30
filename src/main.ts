@@ -23,7 +23,7 @@ import type { JobRequest, JobResponse } from "./worker";
 import type { Tone } from "./core/simplify";
 import type { Part3D, StepInfo, Story, Viewer } from "./scene3d";
 import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, placer, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
-import { figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
+import { cbOutlines, figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
 
@@ -1486,6 +1486,7 @@ function parts3d(W: number, H: number, T: number): Part3D[] {
   const f = fxSettings();
   return setupLayout(W, H, f, holdItems(T)).parts.map((pl) => ({
     id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts,
+    cb: cbOutlines(pl.s)[pl.id], cbd: cbDepth(pl.s),
     pivot: pl.id === "cam" ? pl.bolts[0] : undefined,
   }));
 }
@@ -1512,7 +1513,7 @@ function buildStory(): { story: Story; key: string } {
       plug: p ? {
         board: { w: p.w, h: p.h, t: woods[p.wood].thickness, color: woods[p.wood].color }, loops: p.loops,
         keep: plugKeep(p, work.wMm, work.hMm).keep,
-        parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }]).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts })); })() : [],
+        parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }]).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts, cb: cbOutlines(pl.s)[pl.id], cbd: cbDepth(pl.s) })); })() : [],
         thin: true, at: p.at, depth: s.pocketDepth + s.glueGap,
       } : null,
     };
@@ -1526,7 +1527,8 @@ function buildStory(): { story: Story; key: string } {
     const sy = Math.max(table.y0 + 5, Math.min(hole + 5, table.y0 + table.h - 5 - sh.h));
     const parts = sh.parts.map((pl) => {
       const is = items[pl.item].s, at = placer(partDefs(is, is.tool / 2)[pl.id], pl);
-      return outlines(is)[pl.id].map((l) => { const o: number[] = []; for (let i = 0; i < l.length; i += 2) { const [x, y] = at(l[i], l[i + 1]); o.push(sx + x, sy + y); } return o; });
+      const map = (l: number[]) => { const o: number[] = []; for (let i = 0; i < l.length; i += 2) { const [x, y] = at(l[i], l[i + 1]); o.push(sx + x, sy + y); } return o; };
+      return { loops: outlines(is)[pl.id].map(map), cb: cbOutlines(is)[pl.id].map(map), cbd: cbDepth(is) };
     });
     return {
       story: { kind: "kit", pitch: f.pitch, table, sheet: { x: sx, y: sy, w: sh.w, h: sh.h, t: sh.thick }, parts, washers: !!s.fxHold, border: f.border,

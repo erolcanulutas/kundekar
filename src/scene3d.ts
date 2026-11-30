@@ -17,6 +17,8 @@ export interface Part3D {
   x: number; y: number; rot: number; // placement on the spoilboard (plan, degrees)
   bolts: [number, number][]; // plan
   pivot?: [number, number]; // cams turn about this (plan)
+  cb?: number[][]; // the bolt-head pockets (part frame), cbd deep from the top
+  cbd?: number;
 }
 export interface Board3D { w: number; h: number; t: number; color: string }
 
@@ -55,7 +57,7 @@ export interface KitStory {
   pitch: number;
   table: Table;
   sheet: { x: number; y: number; w: number; h: number; t: number }; // plan: bottom-left corner and size
-  parts: number[][][]; // each part's loops in plan (outer first, then its holes)
+  parts: { loops: number[][]; cb: number[][]; cbd: number }[]; // each part in plan: outline (outer first, then its holes), bolt-head pockets and their depth
   washers: boolean; // held by washers (or screws) at the edges, else tape + CA
   border: number;
   label: string;
@@ -232,13 +234,24 @@ export function createViewer(host: HTMLElement): Viewer {
     return g;
   }
 
-  function partMesh(p: Part3D) {
-    const geo = new THREE.ExtrudeGeometry(shapesOf(p.loops), { depth: p.thick, bevelEnabled: false, curveSegments: 4 });
-    geo.rotateX(-Math.PI / 2); // shape plane -> XZ, extrusion -> +Y
-    const m = new THREE.Mesh(geo, KIT);
-    m.castShadow = m.receiveShadow = true;
+  /** A cut part: the through holes all the way, and the flat pockets for the bolt heads cbd deep from the top. */
+  function partBody(loops: number[][], thick: number, cb: number[][], cbd: number, m: THREE.Material) {
     const g = new THREE.Group();
-    g.add(m);
+    const layer = (ls: number[][], y0: number, h: number) => {
+      const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf(ls), { depth: h, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), m);
+      mesh.position.y = y0;
+      mesh.castShadow = mesh.receiveShadow = true;
+      g.add(mesh);
+    };
+    const d = cb.length ? Math.min(cbd, thick - 0.5) : 0;
+    layer(loops, 0, thick - d);
+    if (d > 0) layer([loops[0], ...cb], thick - d, d); // the outline with the pockets as holes
+    return g;
+  }
+
+  function partMesh(p: Part3D) {
+    const g = new THREE.Group();
+    g.add(partBody(p.loops, p.thick, p.cb ?? [], p.cbd ?? 0, KIT));
     g.position.set(p.x, 0, -p.y);
     g.rotation.y = (p.rot * Math.PI) / 180;
     return g;
@@ -676,23 +689,37 @@ export function createViewer(host: HTMLElement): Viewer {
     const sheetG = new THREE.Group();
     // the skeleton: the sheet with every part's outline as a hole, so the parts can lift out of it
     const rect = [sh.x, sh.y, sh.x + sh.w, sh.y, sh.x + sh.w, sh.y + sh.h, sh.x, sh.y + sh.h];
-    const skel = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf([rect, ...s.parts.map((p) => p[0]).filter(Boolean)]), { depth: sh.t, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), sheetM);
+    const skel = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf([rect, ...s.parts.map((p) => p.loops[0]).filter(Boolean)]), { depth: sh.t, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), sheetM);
     skel.castShadow = skel.receiveShadow = true;
     sheetG.add(skel);
-    const parts = s.parts.map((loops) => {
-      const m = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf(loops), { depth: sh.t, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), partM);
-      m.castShadow = m.receiveShadow = true;
+    const parts = s.parts.map((p) => {
+      const m = partBody(p.loops, sh.t, p.cb, p.cbd, partM);
       sheetG.add(m);
       return { m };
     });
-    // one cut per loop, holes first as the file does, so no lines jump between them
-    const cuts = s.parts.flatMap((loops) => [...loops.slice(1), loops[0]].filter(Boolean).map((l) => {
-      const tr = pathTrack([l], sh.t + 0.15, "#2a211a");
-      let len = 0;
-      for (let i = 0, n = l.length / 2, k = n - 1; i < n; k = i++) len += Math.hypot(l[2 * i] - l[2 * k], l[2 * i + 1] - l[2 * k + 1]);
-      sheetG.add(tr.line);
-      return { tr, len };
-    }));
+    // Until it is cut, each pocket (or hole, without pockets) is filled with a plug of sheet, so the sheet goes down whole.
+    const plugs: { m: THREE.Object3D; loop: number[] }[] = [];
+    const plug = (l: number[], y0: number, h: number) => {
+      const m = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf([l]), { depth: h, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), sheetM);
+      m.position.y = y0;
+      sheetG.add(m);
+      plugs.push({ m, loop: l });
+      return plugs.length - 1;
+    };
+    const pocketPlug = new Map<number[], number>(), holePlug = new Map<number[], number>();
+    for (const p of s.parts) {
+      const d = p.cb.length ? Math.min(p.cbd, sh.t - 0.5) : 0;
+      for (const l of p.cb) pocketPlug.set(l, plug(l, sh.t - d - 0.01, d));
+      for (const l of p.loops.slice(1)) holePlug.set(l, plug(l, 0.01, sh.t - d - 0.03));
+    }
+    // one cut per loop, as the file does: pockets, then holes, then outlines; no lines jumping between them
+    const loopLen = (l: number[]) => { let len = 0; for (let i = 0, n = l.length / 2, k = n - 1; i < n; k = i++) len += Math.hypot(l[2 * i] - l[2 * k], l[2 * i + 1] - l[2 * k + 1]); return len; };
+    const track = (l: number[], y: number, color: string, opens: number[]) => { const tr = pathTrack([l], y, color); sheetG.add(tr.line); return { tr, len: loopLen(l), opens }; };
+    const cuts = [
+      ...s.parts.flatMap((p) => p.cb.map((l) => track(l, sh.t + 0.15, "#2a211a", [pocketPlug.get(l)!]))),
+      ...s.parts.flatMap((p) => p.loops.slice(1).map((l) => track(l, sh.t + 0.15, "#2a211a", [holePlug.get(l)!]))),
+      ...s.parts.filter((p) => p.loops[0]).map((p) => track(p.loops[0], sh.t + 0.15, "#2a211a", [])),
+    ];
     const flipSheet = new THREE.Group(); // flips a taped sheet over before it goes down
     flipSheet.add(sheetG);
     world.add(flipSheet);
@@ -743,6 +770,7 @@ export function createViewer(host: HTMLElement): Viewer {
     reset = () => {
       sheetG.visible = false; sheetG.position.set(0, 60, 0);
       parts.forEach((p) => p.m.position.set(0, 0, 0));
+      plugs.forEach((q) => { q.m.visible = true; });
       cuts.forEach((c) => { c.tr.at(0); c.tr.line.visible = false; });
       partM.color.copy(PLY);
       tape.visible = false; tape.children[0].visible = true; tape.children[1].visible = true;
@@ -799,10 +827,12 @@ export function createViewer(host: HTMLElement): Viewer {
         tool.visible = true;
         const a = seg(p, 0, 0.06), c = seg(p, 0.06, 0.95), d = seg(p, 0.95, 1);
         let acc = 0, pos: THREE.Vector3 | null = null;
+        plugs.forEach((q) => { q.m.visible = true; });
         for (const q of cuts) {
           const f = Math.min(1, Math.max(0, (c * total - acc) / q.len));
           acc += q.len;
           q.tr.line.visible = f > 0;
+          if (f >= 1) q.opens.forEach((i) => { if (plugs[i]) plugs[i].m.visible = false; }); // cut: the pocket or hole opens
           if (f <= 0) { q.tr.line.geometry.setDrawRange(0, 0); continue; }
           const at = q.tr.at(f);
           if (f < 1 || !pos) pos = at;
@@ -821,6 +851,7 @@ export function createViewer(host: HTMLElement): Viewer {
       run: (p) => {
         tool.visible = false;
         cuts.forEach((q) => { q.tr.line.visible = false; });
+        plugs.forEach((q) => { q.m.visible = false; });
         parts.forEach((q, k) => { q.m.position.y = 28 * ease(seg(p, (k / parts.length) * 0.5, (k / parts.length) * 0.5 + 0.5)); });
         partM.color.lerpColors(PLY, KITC, seg(p, 0.2, 0.8));
       },

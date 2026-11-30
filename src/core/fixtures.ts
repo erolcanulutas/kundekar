@@ -227,6 +227,12 @@ export function partOutline(def: PartDef, res = 0.25): number[][] {
   return loops.sort((a, b) => Math.abs(loopArea(b)) - Math.abs(loopArea(a)));
 }
 
+/** The flat pockets for the bolt heads, as loops in the part's frame (none when the sheet is too thin for them). */
+export function counterboreOutline(def: PartDef, s: FixtureSettings, res = 0.25): number[][] {
+  if (cbDepth(s) <= 0) return [];
+  return iso(fieldOf(def, def.counterbore, res, 2), -1, 0, false, 0.05);
+}
+
 /** Resample a closed loop to points at most `step` apart; returns the points without repeating the first. */
 function resample(l: number[], step: number): number[] {
   const o: number[] = [];

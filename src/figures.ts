@@ -1,7 +1,7 @@
 // Workshop drawings: inline SVG, drawn to scale from the project's real numbers.
 // Plan views use the fixture frame: y up, X0 Y0 = the board's corner in the corner stop.
 
-import { ARM, camDims, camHandle, clampReach, LEVER_R, leverDims, partDefs, partOutline, placer, type FixtureSettings, type KitItem, type PartId, type Sheet } from "./core/fixtures";
+import { ARM, camDims, camHandle, clampReach, LEVER_R, leverDims, partDefs, partOutline, counterboreOutline, placer, type FixtureSettings, type KitItem, type PartId, type Sheet } from "./core/fixtures";
 
 const INK = "#231c15", INK3 = "#7a6b58", TURQ = "#1c6b66", TURQ_S = "#d4e3dc", RULE = "#c9b99b", BOARD_BG = "#ddcfb5", RED = "#a8402a";
 
@@ -19,6 +19,19 @@ function pathOf(loops: number[][], tx: (x: number, y: number) => [number, number
 // ---- fixture outlines, cached per setting set
 
 const outlineCache = new Map<string, Record<PartId, number[][]>>();
+const cbCache = new Map<string, Record<PartId, number[][]>>();
+/** Each part's bolt-head pockets (part frame), cached like the outlines. */
+export function cbOutlines(s: FixtureSettings): Record<PartId, number[][]> {
+  const key = JSON.stringify([s.pitch, s.bolt, s.tool, s.thick, s.washer, s.cornerLen, s.sideLen, s.camDia, s.camHandle, s.leverLen]);
+  let o = cbCache.get(key);
+  if (!o) {
+    const d = partDefs(s, s.tool / 2);
+    o = { corner: counterboreOutline(d.corner, s), side: counterboreOutline(d.side, s), cam: counterboreOutline(d.cam, s), lever: counterboreOutline(d.lever, s) };
+    cbCache.set(key, o);
+  }
+  return o;
+}
+
 export function outlines(s: FixtureSettings): Record<PartId, number[][]> {
   const key = JSON.stringify([s.pitch, s.bolt, s.tool, s.thick, s.cornerLen, s.sideLen, s.camDia, s.camHandle, s.leverLen]);
   let o = outlineCache.get(key);
