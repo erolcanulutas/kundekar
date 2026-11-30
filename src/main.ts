@@ -23,7 +23,7 @@ import type { JobRequest, JobResponse } from "./worker";
 import type { Tone } from "./core/simplify";
 import type { Part3D, SimSpec, StepInfo, Story, Viewer } from "./scene3d";
 import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, placer, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
-import { cbOutlines, figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
+import { type SpoilTable, cbOutlines, figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
 
@@ -917,7 +917,7 @@ function renderRounds(): string {
              <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:pocket`, [
              holdFor(P.base.thickness).taped
                ? [figTape("press", baseC), `Tape the ${esc(P.base.name)} down, pushed into the ${fmt(holdFor(P.base.thickness).corner)} mm corner stop: blue tape and CA, no clamps (step 6, Thin boards).`]
-               : [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, holdItems(P.base.thickness)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
+               : [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), `Clamp the ${esc(P.base.name)} in the corner stop (step 6).`],
              [figStopHeight(P.base.thickness - i * sr, holdFor(P.base.thickness).corner, baseC), holdFor(P.base.thickness).corner < P.base.thickness - i * sr
                ? `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stays below the board's top, so nothing there is in the cutter's way.`
                : `Check at the corner: the ${fmt(holdFor(P.base.thickness).corner)} mm stop stands above the board's top. Keep the cutter away from it, or use a lower stop (step 6).`],
@@ -935,7 +935,7 @@ function renderRounds(): string {
           `Down to Z <b>${fmt(-(i + 1) * sr)}</b> from the original top: removes the plug's excess and ${fmt(sr)} mm of the base. The board is then ${fmt(T - (i + 1) * sr)} mm thick.`,
           `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>${howto(`r${i}:surface`, [
             [figSection("saw", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Optional: saw off most of the plug board, about 2 mm above the base. Surfacing is then quick."],
-            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true }, fx, holdItems(P.base.thickness)), holdFor(P.base.thickness).taped ? "Tape the base back down in the corner, the same way round." : "Clamp the base back in the corner, the same way round."],
+            [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), holdFor(P.base.thickness).taped ? "Tape the base back down in the corner, the same way round." : "Clamp the base back in the corner, the same way round."],
             [figZero("surf", zTxt(i), null, baseC), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
             [figSection("surface", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Run the surfacing file: the board is flat again."],
           ])}`)}
@@ -1057,9 +1057,15 @@ function fxWarnings(): string[] {
   }
   if (!items.some((x) => x.id === "corner")) w.push("The set has no corner stop. Every board is placed against it: add one, or keep the one you already have.");
   const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
-  const missing = setupLayout(W, H, f, items).missing;
-  if (missing) w.push(`${missing} clamp${missing > 1 ? "s don't" : " doesn't"} fit around this board in the drawing: too many for its size, or none in reach of a hole.`);
+  const missing = setupLayout(W, H, f, holdItems(P.base.thickness), spoilTable()).missing;
+  if (missing) w.push(`${missing} clamp${missing > 1 ? "s don't" : " doesn't"} fit around this board on your spoilboard (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, holes from ${fmt(P.settings.fxHoleOff, 0)} mm in): too many for its size, no hole in reach, or no room left between the board and the table's edge.`);
   return w;
+}
+
+/** The spoilboard in plan, from the machine's work area: the corner stop sits on its front-left hole. */
+function spoilTable(): SpoilTable {
+  const s = P.settings, x0 = -ARM / 2 - s.fxHoleOff, y0 = -ARM / 2 - s.fxHoleOff;
+  return { x0, y0, x1: x0 + s.machineX, y1: y0 + s.machineY, holeOff: s.fxHoleOff };
 }
 
 const fig = (svg: string, cap: string) => `<li><button class="figbtn" data-fig aria-label="Enlarge">${svg}</button><span>${cap}</span></li>`;
@@ -1138,7 +1144,7 @@ function boltCount(items: KitItem[]) { return items.reduce((a, it) => a + it.cou
 function fixingLive(): { kit: string; steps: string; info: string; warns: string; sheet: string } {
   const f = fxSettings();
   const W = work?.wMm ?? P.settings.widthMm, H = work?.hMm ?? P.settings.heightMm;
-  const base = { W, H, boardColor: P.base.color, boardLabel: P.base.name };
+  const base = { W, H, boardColor: P.base.color, boardLabel: P.base.name, table: spoilTable() };
   const cb = cbDepth(f);
   const warns = fxWarnings();
   const items = kitItems(f);
@@ -1523,7 +1529,7 @@ function plugStop(T: number): { thick: number; inSet: boolean } {
 /** The kit around a W x H x T board, as the set-up drawing places it (thin boards: the low corner stop, no clamps). */
 function parts3d(W: number, H: number, T: number): Part3D[] {
   const f = fxSettings();
-  return setupLayout(W, H, f, holdItems(T)).parts.map((pl) => ({
+  return setupLayout(W, H, f, holdItems(T), spoilTable()).parts.map((pl) => ({
     id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts,
     cb: cbOutlines(pl.s)[pl.id], cbd: cbDepth(pl.s),
     pivot: pl.id === "cam" ? pl.bolts[0] : undefined,
@@ -1552,7 +1558,7 @@ function buildStory(): { story: Story; key: string } {
       plug: p ? {
         board: { w: p.w, h: p.h, t: woods[p.wood].thickness, color: woods[p.wood].color }, loops: p.loops,
         keep: plugKeep(p, work.wMm, work.hMm).keep,
-        parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }]).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts, cb: cbOutlines(pl.s)[pl.id], cbd: cbDepth(pl.s) })); })() : [],
+        parts: woods[p.wood].thickness < THIN_MM ? (() => { const t = woods[p.wood].thickness, ps = plugStop(t); return setupLayout(p.w, p.h, f, [{ id: "corner", count: 1, s: { ...f, thick: ps.thick } }], spoilTable()).parts.map((pl) => ({ id: pl.id, loops: outlines(pl.s)[pl.id], thick: pl.s.thick, boltZ: pl.s.thick - cbDepth(pl.s), x: pl.x, y: pl.y, rot: pl.rot, bolts: pl.bolts, cb: cbOutlines(pl.s)[pl.id], cbd: cbDepth(pl.s) })); })() : [],
         thin: true, at: p.at, depth: s.pocketDepth + s.glueGap,
       } : null,
     };
