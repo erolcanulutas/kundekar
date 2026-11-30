@@ -106,7 +106,12 @@ export function writeGcode(job: GcodeJob): GcodeOut {
       g0(pts[0], pts[1], null);
       g0(null, null, Math.max(job.approachZ, z0));
       g1(null, null, z0, job.plunge);
-      for (let k = 2; k < pts.length; k += 2) g1(pts[k], pts[k + 1], zz ? zz[k / 2] : null, job.feed);
+      for (let k = 2; k < pts.length; k += 2) {
+        const zk = zz ? zz[k / 2] : null;
+        // going down steeper than 45 degrees is drilling more than cutting: plunge feed
+        const steep = zk !== null && cz - zk > Math.hypot(pts[k] - cx, pts[k + 1] - cy);
+        g1(pts[k], pts[k + 1], zk, steep ? job.plunge : job.feed);
+      }
     }
   }
   g0(null, null, job.safeZ);

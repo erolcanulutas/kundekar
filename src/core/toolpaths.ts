@@ -337,6 +337,145 @@ function resFor(wMm: number, hMm: number) {
   return Math.max(RES, Math.sqrt((wMm * hMm) / 9e6)); // keep fields under ~9 M pixels
 }
 
+/** Does segment a-b cross any of these loops (touching at a doesn't count)? */
+function crossesLoops(loops: { pts: number[]; bb: number[] }[], ax: number, ay: number, bx: number, by: number): boolean {
+  const sx0 = Math.min(ax, bx), sx1 = Math.max(ax, bx), sy0 = Math.min(ay, by), sy1 = Math.max(ay, by);
+  const dx = bx - ax, dy = by - ay;
+  for (const l of loops) {
+    if (l.bb[0] > sx1 || l.bb[2] < sx0 || l.bb[1] > sy1 || l.bb[3] < sy0) continue;
+    const p = l.pts, n = p.length / 2;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const cx = p[2 * j], cy = p[2 * j + 1], ex = p[2 * i] - cx, ey = p[2 * i + 1] - cy;
+      const den = dx * ey - dy * ex;
+      if (Math.abs(den) < 1e-12) continue;
+      const t = ((cx - ax) * ey - (cy - ay) * ex) / den, u = ((cx - ax) * dy - (cy - ay) * dx) / den;
+      if (t > 1e-4 && t <= 1 && u >= 0 && u <= 1) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Nested contour levels (each level's region inside the one before, each level deeper) as continuous
+ * passes: every island is cut from its outer contour inward. The bit steps over to the next contour at
+ * the depth of the one it leaves (that ground is inside the region it may cut at that depth), ramps
+ * down along the new contour, and goes round the ramped stretch again at full depth. It lifts only
+ * between islands, not between levels.
+ */
+export function chainLevels(levels: Cut[], step: number): Cut[] {
+  type Loop = { pts: number[]; bb: number[]; done: boolean };
+  const bbOf = (p: number[]) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); y0 = Math.min(y0, p[i + 1]); y1 = Math.max(y1, p[i + 1]); } return [x0, y0, x1, y1]; };
+  const lv: Loop[][] = levels.map((c) => c.paths.filter((p) => p.length >= 6).map((p) => ({ pts: p, bb: bbOf(p), done: false })));
+  const reach = step * 2.5 + 0.05; // farther than this, the next contour belongs to something else
+  const out: Cut[] = [];
+  for (let k0 = 0; k0 < lv.length; k0++) for (const first of lv[k0]) {
+    if (first.done) continue;
+    first.done = true;
+    const xy: number[] = [], zs: number[] = [];
+    const z0 = levels[k0].z, p0 = first.pts;
+    for (let i = 0; i < p0.length; i += 2) { xy.push(p0[i], p0[i + 1]); zs.push(z0); }
+    xy.push(p0[0], p0[1]); zs.push(z0);
+    let k = k0, cx = p0[0], cy = p0[1];
+    while (k + 1 < lv.length) {
+      let best: Loop | null = null, bi = 0, bd = reach * reach;
+      for (const c of lv[k + 1]) {
+        if (c.done || cx < c.bb[0] - reach || cx > c.bb[2] + reach || cy < c.bb[1] - reach || cy > c.bb[3] + reach) continue;
+        for (let i = 0; i < c.pts.length; i += 2) {
+          const d = (c.pts[i] - cx) ** 2 + (c.pts[i + 1] - cy) ** 2;
+          if (d < bd) { bd = d; best = c; bi = i; }
+        }
+      }
+      if (!best) break;
+      const nx = best.pts[bi], ny = best.pts[bi + 1];
+      if (crossesLoops(lv[k], cx, cy, nx, ny)) break; // the step would leave the region: lift instead
+      best.done = true;
+      const za = levels[k].z, zb = levels[k + 1].z;
+      const q = [...best.pts.slice(bi), ...best.pts.slice(0, bi)], n = q.length / 2;
+      let per = 0;
+      for (let i = 1; i <= n; i++) per += Math.hypot(q[(i % n) * 2] - q[(i - 1) * 2], q[(i % n) * 2 + 1] - q[(i - 1) * 2 + 1]);
+      const ramp = Math.max(1e-6, Math.min(2, per * 0.5));
+      xy.push(nx, ny); zs.push(za); // step over at the depth just cut
+      let acc = 0;
+      for (let i = 1; i <= n; i++) {
+        const j = (i % n) * 2, h = ((i - 1) % n) * 2;
+        acc += Math.hypot(q[j] - q[h], q[j + 1] - q[h + 1]);
+        xy.push(q[j], q[j + 1]); zs.push(za + (zb - za) * Math.min(1, acc / ramp));
+      }
+      acc = 0; // the ramped stretch again, at full depth
+      for (let i = 1; i <= n && acc < ramp; i++) {
+        const j = (i % n) * 2, h = ((i - 1) % n) * 2;
+        acc += Math.hypot(q[j] - q[h], q[j + 1] - q[h + 1]);
+        xy.push(q[j], q[j + 1]); zs.push(zb);
+      }
+      cx = xy[xy.length - 2]; cy = xy[xy.length - 1];
+      k++;
+    }
+    out.push({ z: z0, paths: [xy], closed: false, zs: [zs] });
+  }
+  return out;
+}
+
+/**
+ * Join V-bit paths into longer ones. Every V path runs with its tip on the ideal surface (each point at
+ * the ideal depth for its distance from the outline), so a short move between two paths that also
+ * follows that surface cuts nothing that isn't meant to go: inside the pocket it takes the depth that
+ * point should have anyway, and over a wall between two pockets (outside the outline) it passes just
+ * above the top. The bit then stays in the work instead of lifting and plunging for every short path.
+ */
+function linkOnSurface(cuts: Cut[], f: Field, sign: 1 | -1, depthOf: (v: number) => number, zTop: number, maxLink = 3): Cut[] {
+  const { W, H, res, ox, oy, sd } = f;
+  // the shallower of the four pixels around a point: never deeper than any of them allows
+  const zAt = (x: number, y: number) => {
+    const fx = (x - ox) / res - 0.5, fy = (y - oy) / res - 0.5;
+    const i0 = Math.max(0, Math.min(W - 1, Math.floor(fx))), j0 = Math.max(0, Math.min(H - 1, Math.floor(fy)));
+    const i1 = Math.min(W - 1, i0 + 1), j1 = Math.min(H - 1, j0 + 1);
+    const d = Math.min(depthOf(sign * sd[j0 * W + i0]), depthOf(sign * sd[j0 * W + i1]), depthOf(sign * sd[j1 * W + i0]), depthOf(sign * sd[j1 * W + i1]));
+    return d < 0.02 ? zTop + 0.3 : zTop - d; // over a wall: just above the top
+  };
+  type P = { xy: number[]; z: number[] };
+  const all: P[] = [];
+  for (const c of cuts) c.paths.forEach((p, i) => {
+    if (p.length < 2) return;
+    const xy = c.closed ? [...p, p[0], p[1]] : p.slice();
+    const z = c.zs?.[i] ? (c.closed ? [...c.zs[i], c.zs[i][0]] : c.zs[i].slice()) : new Array(xy.length / 2).fill(c.z);
+    all.push({ xy, z });
+  });
+  if (!all.length) return [];
+  const used = new Uint8Array(all.length);
+  const chains: P[] = [];
+  let cur: P | null = null;
+  for (let left = all.length; left > 0; left--) {
+    const ex = cur ? cur.xy[cur.xy.length - 2] : 0, ey = cur ? cur.xy[cur.xy.length - 1] : 0;
+    let bi = -1, bd = Infinity, rev = false;
+    for (let i = 0; i < all.length; i++) {
+      if (used[i]) continue;
+      const p = all[i].xy, n = p.length;
+      const d0 = (p[0] - ex) ** 2 + (p[1] - ey) ** 2, d1 = (p[n - 2] - ex) ** 2 + (p[n - 1] - ey) ** 2;
+      if (d0 < bd) { bd = d0; bi = i; rev = false; }
+      if (d1 < bd) { bd = d1; bi = i; rev = true; }
+      if (!cur) break; // the first chain starts anywhere
+    }
+    used[bi] = 1;
+    let { xy, z } = all[bi];
+    if (rev) {
+      const rx: number[] = [], rz: number[] = [];
+      for (let k = xy.length - 2; k >= 0; k -= 2) rx.push(xy[k], xy[k + 1]);
+      for (let k = z.length - 1; k >= 0; k--) rz.push(z[k]);
+      xy = rx; z = rz;
+    }
+    if (cur && Math.sqrt(bd) <= maxLink) {
+      // the link, sampled along the surface
+      const sx = xy[0], sy = xy[1], L = Math.sqrt(bd), steps = Math.max(1, Math.ceil(L / (res * 0.7)));
+      for (let s = 1; s < steps; s++) { const t = s / steps, x = ex + (sx - ex) * t, y = ey + (sy - ey) * t; cur.xy.push(x, y); cur.z.push(zAt(x, y)); }
+      cur.xy.push(...xy); cur.z.push(...z);
+    } else {
+      cur = { xy: xy.slice(), z: z.slice() };
+      chains.push(cur);
+    }
+  }
+  return [{ z: Math.min(...chains.map((c) => Math.min(...c.z))), paths: chains.map((c) => c.xy), closed: false, zs: chains.map((c) => c.z) }];
+}
+
 /**
  * Pocket into the base: end-mill floor clearing (optional), V-bit wall contours, leftover cleanup.
  * extra: surfacing still to come over this inlay (mm). The ideal depth becomes min(D, -sd/tan + extra):
@@ -374,8 +513,9 @@ export function pocketToolpaths(loops: Float32Array[], depth: number, v: VParams
       for (let i = levels.length - 1; i >= 0; i--) clear.push({ z, paths: levels[i], closed: true }); // centre outwards
     }
   }
-  vcuts.push(...leftoverCuts(f, -1, { v: vcuts, clear, R }, tan, (d) => Math.min(depth, Math.max(0, d / tan + e)), zTop));
-  return { v: vcuts, clear };
+  const ideal = (d: number) => Math.min(depth, Math.max(0, d / tan + e));
+  const left = leftoverCuts(f, -1, { v: vcuts, clear, R }, tan, ideal, zTop);
+  return { v: linkOnSurface([...chainLevels(vcuts, v.step), ...left], f, -1, ideal, zTop), clear };
 }
 
 /**
@@ -410,8 +550,9 @@ export function plugToolpaths(loops: Float32Array[], wMm: number, hMm: number, s
       for (const paths of levels) clear.push({ z, paths, closed: true }); // from the plugs outwards
     }
   }
-  vcuts.push(...leftoverCuts(f, 1, { v: vcuts, clear, R }, tan, (sd) => Math.min(Pd, Math.max(0, S + sd / tan)), 0));
-  return { v: vcuts, clear };
+  const ideal = (sd: number) => Math.min(Pd, Math.max(0, S + sd / tan));
+  const left = leftoverCuts(f, 1, { v: vcuts, clear, R }, tan, ideal, 0);
+  return { v: linkOnSurface([...chainLevels(vcuts, v.step), ...left], f, 1, ideal, 0), clear };
 }
 
 /**
