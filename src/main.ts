@@ -1,6 +1,6 @@
 import "./style.css";
 import {
-  boardLayout, DEFAULT_SETTINGS, derive, fmt, pxPerMm, SIZE_PRESETS, V_ANGLES, type Derived, type FitMode, type NumericSetting, type SizeMode,
+  boardLayout, BIT_KEYS, normAngle, rotatedSize, DEFAULT_SETTINGS, derive, FEED_KEYS, FEED_PRESETS, fmt, presetFeeds, pxPerMm, SIZE_PRESETS, V_ANGLES, type Derived, type FitMode, type NumericSetting, type SizeMode,
 } from "./core/machine";
 import { blurPassesFor, loopToPath2D, loopToSvg, type WoodOutline } from "./core/vectorize";
 import { buildRounds, type RoundShape } from "./core/rounds";
@@ -142,7 +142,7 @@ const STEPS: Step[] = [
     blocker: () => (P.image ? null : "Add an image to continue."), render: renderImage,
   },
   { id: "stock", title: "Wood stock", sub: "Base + tone boards", phase: "Setup", view: "inlay", blocker: () => null, render: renderStock },
-  { id: "machine", title: "Bit & depths", sub: "V-bit, pocket, surfacing", phase: "Setup", view: "inlay", blocker: () => null, render: renderMachine },
+  { id: "machine", title: "Machine & bits", sub: "Your CNC, bits, feeds, depths", phase: "Setup", view: "inlay", blocker: () => null, render: renderMachine },
   {
     id: "simplify", title: "Simplify", sub: "Wood regions", phase: "Setup", view: "inlay",
     blocker: () => (work ? null : "Add an image in step 1 first."), render: renderSimplify,
@@ -251,8 +251,11 @@ async function prepareImage() {
   if (bitmapOf !== P.image) {
     bitmap = await createImageBitmap(P.image);
     bitmapOf = P.image;
-    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    const old = imageUrl;
     imageUrl = URL.createObjectURL(P.image);
+    // the panel may have been drawn with the old URL while the bitmap loaded: point it at the new one
+    $$<HTMLImageElement>(".imgmeta img").forEach((i) => { i.src = imageUrl!; });
+    if (old) URL.revokeObjectURL(old);
   }
   if (maskOf !== P.mask) {
     maskBitmap = P.mask ? await createImageBitmap(P.mask) : null;
@@ -263,7 +266,8 @@ async function prepareImage() {
 
 function prepareWork() {
   if (!bitmap) { work = null; return; }
-  const g = boardLayout(P.settings, bitmap.width, bitmap.height);
+  const [bw, bh] = rotatedSize(bitmap.width, bitmap.height, P.settings.imgRot);
+  const g = boardLayout(P.settings, bw, bh);
   if (P.settings.sizeMode === "image") P.settings.heightMm = Math.round(g.hMm * 10) / 10;
   const ppm = pxPerMm(g.wMm, g.hMm);
   const w = Math.max(8, Math.round(g.wMm * ppm)), h = Math.max(8, Math.round(g.hMm * ppm));
@@ -275,13 +279,23 @@ function prepareWork() {
   ctx.beginPath();
   ctx.rect(g.art.x * sx, g.art.y * sy, g.art.w * sx, g.art.h * sy);
   ctx.clip(); // "fill" crops to the artwork area; the border stays transparent = base wood
-  ctx.drawImage(bitmap, g.draw.x * sx, g.draw.y * sy, g.draw.w * sx, g.draw.h * sy);
+  // the turned image fills the draw box (its bounding box); the corners it leaves stay transparent = base wood
+  const rad = (-P.settings.imgRot * Math.PI) / 180; // counter-clockwise on screen
+  const turned = (c2: OffscreenCanvasRenderingContext2D, x: number, y: number, w: number, h: number, src: ImageBitmap) => {
+    c2.save();
+    c2.translate(x + w / 2, y + h / 2);
+    c2.scale(w / bw, h / bh);
+    c2.rotate(rad);
+    c2.drawImage(src, -bitmap!.width / 2, -bitmap!.height / 2, bitmap!.width, bitmap!.height);
+    c2.restore();
+  };
+  turned(ctx, g.draw.x * sx, g.draw.y * sy, g.draw.w * sx, g.draw.h * sy, bitmap);
   if (P.maskOn && maskBitmap) {
     // Background removed: keep the subject; the rest turns transparent = base wood.
     const dw = Math.max(1, Math.round(g.draw.w * sx)), dh = Math.max(1, Math.round(g.draw.h * sy));
     const mc = new OffscreenCanvas(dw, dh);
     const m = mc.getContext("2d")!;
-    m.drawImage(maskBitmap, 0, 0, dw, dh);
+    turned(m, 0, 0, dw, dh, maskBitmap);
     for (const f of P.maskFixes) {
       m.beginPath();
       for (let i = 0; i < f.pts.length; i += 2) m.lineTo(f.pts[i] * dw, f.pts[i + 1] * dh);
@@ -298,7 +312,7 @@ function prepareWork() {
   workVersion++;
   work = {
     w, h, ppm: sx, wMm: g.wMm, hMm: g.hMm, rgba: ctx.getImageData(0, 0, w, h),
-    sourcePx: Math.max(1, (g.draw.w * sx) / bitmap.width), imgPerMm: bitmap.width / g.draw.w,
+    sourcePx: Math.max(1, (g.draw.w * sx) / bw), imgPerMm: bw / g.draw.w,
   };
 }
 
@@ -583,6 +597,13 @@ function renderImage(): string {
         : `<button class="btn small" data-act="removeBg" ${aiStatus ? "disabled" : ""}>✦ Remove background</button>`}
       <p class="hint" data-live="aiStatus">${aiStatus ? esc(aiStatus) : "Finds the person (or main subject); everything else becomes base wood. Works best on people and clear subjects. The first use downloads a ~45 MB model; your image is never uploaded."}</p>
     </div>` : ""}
+    ${P.image ? `<div class="sec"><h3>Turn the image <span>any angle</span></h3>
+      <div class="field range"><label for="r-imgRot">Angle</label><output class="mono" data-live="rotOut">${fmt(s.imgRot, 0)}°</output>
+        <input id="r-imgRot" type="range" min="-180" max="180" step="1" value="${s.imgRot}" data-set="imgRot" /></div>
+      <div class="field"><span class="seg" role="group" aria-label="Turn by a quarter"><button data-rot="90">↺ 90°</button><button data-rot="-90">↻ 90°</button><button data-rot="0">Straight</button></span>
+        <span><input id="f-imgRot" type="number" min="-180" max="180" step="0.5" value="${s.imgRot}" data-set="imgRot" aria-label="Angle in degrees" /><span class="unit">°</span></span>
+        <span class="hint">Counter-clockwise. Whatever the turned image leaves empty in its corners becomes base wood.</span></div>
+    </div>` : ""}
     <div class="sec"><h3>Base board size</h3>
       <div class="field"><span class="seg" role="group" aria-label="Size mode">${modes.map(([m, l]) => `<button data-sizemode="${m}" aria-pressed="${s.sizeMode === m}">${l}</button>`).join("")}</span></div>
       <div class="chips" style="margin-bottom:12px">${chips}</div>
@@ -590,7 +611,10 @@ function renderImage(): string {
       <div class="field"><label for="f-heightMm">Height</label><span>${board
         ? `<input id="f-heightMm" type="number" min="20" max="2000" step="1" value="${s.heightMm}" data-set="heightMm" /><span class="unit">mm</span>`
         : `<output class="mono" data-live="hOut"></output>`}</span>
-        <span class="hint">${board ? `<button class="btn small ghost" data-act="swapWH">⇄ Swap width and height</button>` : "Follows the image's proportions."}</span></div>
+        <span class="hint">${board ? "" : "Follows the image's proportions."}</span></div>
+      <div class="field"><label>Board</label><span class="seg" role="group" aria-label="Board orientation">
+        <button data-orient="landscape" aria-pressed="${s.widthMm >= s.heightMm}">▭ Landscape</button><button data-orient="portrait" aria-pressed="${s.widthMm < s.heightMm}">▯ Portrait</button></span>
+        <span class="hint">${board ? "Turns the board a quarter (width and height swap); the image stays upright." : "Turns the board a quarter, with the image on it."}</span></div>
       <div class="field"><label for="f-marginMm">Border</label><span><input id="f-marginMm" type="number" min="0" max="200" step="1" value="${s.marginMm}" data-set="marginMm" /><span class="unit">mm</span></span>
         <span class="hint">Plain base wood around the artwork, e.g. room for registration pins.</span></div>
       ${board ? "" : `<p class="muted" style="font-size:12.5px;margin:4px 0 0">To resize or move the image on a board of fixed size, choose <b>Enter board size</b>.</p>`}
@@ -616,11 +640,28 @@ function numField(key: NumericSetting, label: string, hint: string, min: number,
 function renderMachine(): string {
   const s = P.settings;
   const angles = V_ANGLES.map((a) => `<button data-angle="${a}" aria-pressed="${a === s.vAngle}">${a}°</button>`).join("");
-  return `${head(3, "Bit & depths", "These numbers decide how fine the inlay can be. A V-bit cuts narrower where it cuts shallower, and every surfacing pass shaves earlier inlays thinner.")}
-    <div class="sec"><h3>V-bit angle</h3>
-      <div class="field"><span class="seg" role="group" aria-label="V-bit angle">${angles}</span>
+  const tan = Math.tan(((s.vAngle / 2) * Math.PI) / 180);
+  return `${head(3, "Machine & bits", "Your CNC is set up here: its work area, spindle and G-code format, then each bit's size and the feeds it runs at (or pick Careful, Standard or Aggressive and the feeds follow the bits). The depths decide how fine the inlay can be: a V-bit cuts narrower where it cuts shallower, and every surfacing pass shaves earlier inlays thinner.")}
+    <div class="sec"><h3>Your CNC</h3>
+      ${numField("machineX", "Work area X", "How far your machine travels left to right.", 50, 5000, 1)}
+      ${numField("machineY", "Work area Y", "Front to back. Boards and the kit's sheets are checked against this.", 50, 5000, 1)}
+      ${numField("rpm", "Spindle", "Used for all tools, and for the feeds the presets work out.", 1000, 60000, 500, "rpm")}
+      ${numField("safeZ", "Safe height", "Rapid moves above the work and clamps.", 1, 100, 1)}
+      <div class="field"><label>G-code files</label><span class="seg" role="group" aria-label="G-code flavour">
+        <button data-flavor="mach3" aria-pressed="${s.flavor === "mach3"}">Mach3 (.tap)</button><button data-flavor="generic" aria-pressed="${s.flavor === "generic"}">Generic (.nc)</button></span>
+        <span class="hint">Metric, absolute, one tool per file, no tool changes. Generic suits GRBL and most controllers.</span></div>
+    </div>
+    <div class="sec"><h3>V-bit <span>pockets and plugs</span></h3>
+      <div class="field"><label>Angle</label><span class="seg" role="group" aria-label="V-bit angle">${angles}</span>
       <span><input type="number" min="10" max="150" step="1" value="${s.vAngle}" data-set="vAngle" aria-label="Custom angle" /><span class="unit">°</span></span>
       <span class="hint">90° is the default for inlays; 60° holds finer detail but needs more passes.</span></div>
+      ${numField("vDia", "Cutting diameter", `Across the top of the cone. Its cone reaches ${fmt(Math.max(0, (s.vDia - s.vTip) / 2) / tan, 1)} mm deep; plugs need ${fmt(s.pocketDepth + s.glueGap, 1)} mm.`, 1, 50, 0.05)}
+      ${numField("vTip", "Flat tip", "0 for a sharp point. Some engraving bits have a small flat.", 0, 5, 0.05)}
+      ${numField("vFlutes", "Flutes", "", 1, 6, 1, "")}
+      ${numField("vShank", "Shank", "Kept for your notes.", 1, 20, 0.05)}
+      ${numField("vFeed", "Feed", "", 50, 10000, 50, "mm/min")}
+      ${numField("vPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
+      ${numField("vStep", "Contour spacing", "Distance between V-carve passes. Walls come out exact either way; smaller leaves smaller ridges on the floor.", 0.05, 1, 0.05)}
     </div>
     <div class="sec"><h3>Depths</h3>
       ${numField("pocketDepth", "Pocket depth", "How deep pockets are cut into the base.", 0.5, 6, 0.1)}
@@ -633,15 +674,12 @@ function renderMachine(): string {
         : "Off: shapes are cut as drawn and end up thinner by the surfacing; the thinnest line allowed also has to cover all of it."}</span>
     </div>
     <div class="sec"><h3>Cross-section <span>to scale, top of the base board</span></h3><div data-live="section"></div></div>
-    <div class="sec"><h3>V-bit cutting <span>for the G-code files</span></h3>
-      ${numField("vFeed", "Feed", "", 50, 10000, 50, "mm/min")}
-      ${numField("vPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
-      ${numField("vStep", "Contour spacing", "Distance between V-carve passes. Walls come out exact either way; smaller leaves smaller ridges on the floor.", 0.05, 1, 0.05)}
-      ${numField("rpm", "Spindle", "Used for all tools.", 1000, 60000, 500, "rpm")}
-    </div>
     <div class="sec"><h3>Clearing end mill</h3>
       <label class="check" style="margin-bottom:10px"><input type="checkbox" data-act="millOn" ${s.millOn ? "checked" : ""} /> Clear wide floors with a flat end mill (much faster)</label>
       ${s.millOn ? `${numField("millDia", "Diameter", "", 0.5, 25, 0.025)}
+      ${numField("millFlutes", "Flutes", "", 1, 6, 1, "")}
+      ${numField("millLen", "Cutting length", "How deep its flutes reach.", 1, 80, 0.5)}
+      ${numField("millShank", "Shank", "", 1, 20, 0.05)}
       ${numField("millFeed", "Feed", "", 50, 10000, 50, "mm/min")}
       ${numField("millPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
       ${numField("millStepdown", "Depth per pass", "", 0.1, 10, 0.1)}
@@ -649,17 +687,16 @@ function renderMachine(): string {
     </div>
     <div class="sec"><h3>Surfacing bit</h3>
       ${numField("surfDia", "Diameter", "", 3, 80, 0.5)}
+      ${numField("surfFlutes", "Flutes", "Cutting inserts or flutes.", 1, 8, 1, "")}
+      ${numField("surfShank", "Shank", "", 1, 20, 0.05)}
       ${numField("surfFeed", "Feed", "", 50, 10000, 50, "mm/min")}
       ${numField("surfStepdown", "Depth per pass", "The glued plug board stands proud; it is flattened in passes this deep. Saw most of it off first to save time.", 0.05, 5, 0.05)}
       ${numField("surfStepover", "Stepover", "", 10, 90, 5, "%")}
     </div>
-    <div class="sec"><h3>Machine</h3>
-      ${numField("machineX", "Work area X", "How far your machine travels left to right.", 50, 5000, 1)}
-      ${numField("machineY", "Work area Y", "Front to back. Boards and the kit's sheets are checked against this.", 50, 5000, 1)}
-      ${numField("safeZ", "Safe height", "Rapid moves above the work and clamps.", 1, 100, 1)}
-      <div class="field"><label>G-code files</label><span class="seg" role="group" aria-label="G-code flavour">
-        <button data-flavor="mach3" aria-pressed="${s.flavor === "mach3"}">Mach3 (.tap)</button><button data-flavor="generic" aria-pressed="${s.flavor === "generic"}">Generic (.nc)</button></span>
-        <span class="hint">Metric, absolute, one tool per file, no tool changes. Generic suits GRBL and most controllers.</span></div>
+    <div class="sec"><h3>Feeds and speeds <span>from the bits above</span></h3>
+      <div class="field"><span class="seg" role="group" aria-label="Feed preset">${FEED_PRESETS.map((n, k) => `<button data-preset-feed="${k}" aria-pressed="${s.feedPreset === k}">${n}</button>`).join("")}</span>
+        <span class="hint">Sets every feed, plunge, depth per pass and stepover from the bits' diameters and flutes and your spindle speed, for hardwood. <b>Careful</b> for a light machine, a new bit or hard maple; <b>Aggressive</b> for a rigid machine and sharp bits. Change a bit and the feeds follow; type a feed yourself and it stays as you typed it.</span></div>
+      <dl class="readout" data-live="chips">${chipReadout()}</dl>
     </div>
     <div class="sec"><h3>What this means</h3><dl class="readout" data-live="derived"></dl></div>
     <div class="sec" data-live="warns"></div>`;
@@ -1693,8 +1730,9 @@ function refreshLive() {
 
   set("warns", d.warnings.length
     ? `<ul class="warns">${d.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>`
-    : `<div class="ok">Boards and depths are compatible.</div>`);
+    : `<div class="ok">Boards, bits and depths are compatible.</div>`);
 
+  set("chips", chipReadout());
   set("derived", `
     <dt>Surfacing over ${Math.max(1, P.tones.length)} rounds (worst case)</dt><dd>${fmt(d.surfTotal)} mm</dd>
     <dt>Depth an edge must reach</dt><dd>${fmt(d.needDepth)} mm</dd>
@@ -1879,7 +1917,7 @@ function layoutStage() {
 // ---- Image placement on a board of fixed size
 
 function placement() {
-  return bitmap ? boardLayout(P.settings, bitmap.width, bitmap.height) : null;
+  return bitmap ? boardLayout(P.settings, ...rotatedSize(bitmap.width, bitmap.height, P.settings.imgRot)) : null;
 }
 
 /** Switch to free placement, starting from wherever the image is now. */
@@ -2546,6 +2584,18 @@ function bindPanel() {
       return;
     }
     const angle = t.closest<HTMLElement>("[data-angle]")?.dataset.angle;
+    const rot = t.closest<HTMLElement>("[data-rot]")?.dataset.rot;
+    if (rot !== undefined) { turnImage(rot === "0" ? 0 : P.settings.imgRot + Number(rot)); return; }
+    const orient = t.closest<HTMLElement>("[data-orient]")?.dataset.orient;
+    if (orient) {
+      const s = P.settings, want = orient === "portrait";
+      if ((s.widthMm < s.heightMm) === want) return;
+      if (s.sizeMode === "board") { [s.widthMm, s.heightMm] = [s.heightMm, s.widthMm]; sizeChanged(true); }
+      else turnImage(s.imgRot + 90); // the board follows the image: turn both
+      return;
+    }
+    const pf = t.closest<HTMLElement>("[data-preset-feed]")?.dataset.presetFeed;
+    if (pf !== undefined) { applyFeedPreset(Number(pf)); return; }
     if (angle) { setSetting("vAngle", Number(angle)); renderPanel(); return; }
 
     const act = t.closest<HTMLElement>("[data-act]")?.dataset.act;
@@ -2580,11 +2630,6 @@ function bindPanel() {
       if (g) { P.settings.imgX = (g.wMm - g.draw.w) / 2; P.settings.imgY = (g.hMm - g.draw.h) / 2; }
       placementChanged();
       renderPanel();
-      return;
-    }
-    if (act === "swapWH") {
-      [P.settings.widthMm, P.settings.heightMm] = [P.settings.heightMm, P.settings.widthMm];
-      sizeChanged(true);
       return;
     }
     if (act === "clearImage") {
@@ -2761,10 +2806,46 @@ async function runRemoveBackground() {
   }
 }
 
+/** The angle controls follow the angle. */
+function syncRot() {
+  const a = P.settings.imgRot;
+  $$('[data-live="rotOut"]').forEach((o) => (o.textContent = `${fmt(a, 1)}°`));
+  $$<HTMLInputElement>('[data-set="imgRot"]').forEach((el) => { if (document.activeElement !== el) el.value = String(a); });
+}
+function turnImage(to: number) {
+  P.settings.imgRot = normAngle(to);
+  syncRot();
+  sizeChanged(true);
+}
+
 function sizeChanged(rerender: boolean) {
   touch(false);
   if (rerender) renderPanel();
   reprepare();
+}
+
+/** Settings that only go into the G-code files: changing them doesn't redo the image work. */
+const NO_REPROCESS = new Set<string>([...FEED_KEYS, "vDia", "vTip", "vFlutes", "vShank", "millFlutes", "millLen", "millShank", "surfFlutes", "surfShank", "feedPreset", "rpm", "vStep", "surfDia"]);
+
+/** Set the feeds and depths per pass from the bits, at a preset; the fields on the page follow. */
+function applyFeedPreset(k: number, save = true) {
+  const f = presetFeeds(P.settings, k);
+  P.settings.feedPreset = k;
+  for (const key of FEED_KEYS) {
+    P.settings[key] = f[key];
+    const el = $<HTMLInputElement>(`#f-${key}`);
+    if (el && document.activeElement !== el) el.value = String(f[key]);
+  }
+  $$("[data-preset-feed]").forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.presetFeed) === k)));
+  const r = $('[data-live="chips"]');
+  if (r) r.innerHTML = chipReadout();
+  if (save) { touch(false); refreshLive(); }
+}
+/** What each bit takes per tooth at the current feeds. */
+function chipReadout(): string {
+  const s = P.settings, per = (feed: number, fl: number) => feed / (s.rpm * Math.max(1, fl));
+  const row = (name: string, feed: number, fl: number) => `<dt>${name}</dt><dd>${fmt(feed, 0)} mm/min · ${fmt(per(feed, fl), 3)} mm per tooth</dd>`;
+  return row("V-bit", s.vFeed, s.vFlutes) + (s.millOn ? row("End mill", s.millFeed, s.millFlutes) : "") + row("Surfacing bit", s.surfFeed, s.surfFlutes);
 }
 
 function setSetting(key: NumericSetting, v: number) {
@@ -2774,13 +2855,17 @@ function setSetting(key: NumericSetting, v: number) {
     vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
+    imgRot: [-180, 180], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);
+  if ((FEED_KEYS as readonly string[]).includes(key)) { P.settings.feedPreset = -1; $$("[data-preset-feed]").forEach((b) => b.setAttribute("aria-pressed", "false")); }
+  else if ((BIT_KEYS as readonly string[]).includes(key) && P.settings.feedPreset >= 0) applyFeedPreset(P.settings.feedPreset, false);
   if (key === "widthMm" || key === "heightMm" || key === "marginMm") { sizeChanged(false); return; }
-  else touch(!key.startsWith("fx") && !key.startsWith("machine") && !key.startsWith("zero") && key !== "cureHours" && key !== "safeZ");
+  if (key === "imgRot") { syncRot(); sizeChanged(false); return; }
+  else touch(!key.startsWith("fx") && !key.startsWith("machine") && !key.startsWith("zero") && key !== "cureHours" && key !== "safeZ" && !NO_REPROCESS.has(key));
   refreshLive();
 }
 

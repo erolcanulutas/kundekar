@@ -14,6 +14,7 @@ export interface MachineSettings {
   imgX: number; // "custom" placement: image top-left on the board, mm
   imgY: number;
   imgWidthMm: number; // "custom" placement: image width, mm (height keeps the image's proportions)
+  imgRot: number; // the image turned by this many degrees (counter-clockwise); its bounding box is what gets placed
   vAngle: number; // included angle of the V-bit, degrees
   pocketDepth: number; // mm
   glueGap: number; // extra plug depth so the plug bottoms out on the walls, mm
@@ -30,17 +31,27 @@ export interface MachineSettings {
   vFeed: number;
   vPlunge: number;
   vStep: number; // spacing of V-carve contours
+  vDia: number; // V-bit: cutting diameter at the top of the cone
+  vTip: number; // flat at the tip (0 = sharp)
+  vFlutes: number;
+  vShank: number;
   rpm: number;
   millOn: number; // 1 = clear pocket floors with a flat end mill, 0 = V-bit only
   millDia: number;
+  millFlutes: number;
+  millLen: number; // cutting (flute) length
+  millShank: number;
   millFeed: number;
   millPlunge: number;
   millStepdown: number;
   millStepover: number; // % of diameter
   surfDia: number;
+  surfFlutes: number;
+  surfShank: number;
   surfFeed: number;
   surfStepdown: number;
   surfStepover: number; // % of diameter
+  feedPreset: number; // 0 careful, 1 standard, 2 aggressive: feeds and depths per pass follow the bits; -1 = typed by hand
   safeZ: number;
   zeroMode: number; // 0 = zero X/Y on the board's corner each time, 1 = machine coordinates of the corner stop (G10/G54)
   zeroHoleX: number; // machine X/Y of the corner stop's corner bolt (its inner corner is 20 mm further in X and Y)
@@ -81,6 +92,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   imgX: 0,
   imgY: 0,
   imgWidthMm: 0,
+  imgRot: 0,
   vAngle: 90,
   pocketDepth: 2,
   glueGap: 0.5,
@@ -96,17 +108,27 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   vFeed: 1000,
   vPlunge: 300,
   vStep: 0.15,
+  vDia: 12.7,
+  vTip: 0,
+  vFlutes: 2,
+  vShank: 6.35,
   rpm: 18000,
   millOn: 1,
   millDia: 3.175,
+  millFlutes: 2,
+  millLen: 12,
+  millShank: 3.175,
   millFeed: 1200,
   millPlunge: 300,
   millStepdown: 1,
   millStepover: 40,
   surfDia: 22,
+  surfFlutes: 2,
+  surfShank: 6.35,
   surfFeed: 2000,
   surfStepdown: 0.5,
   surfStepover: 40,
+  feedPreset: -1, // projects keep the feeds they had until a preset is chosen
   safeZ: 5,
   zeroMode: 0,
   zeroHoleX: 50, // with the machine homed to the table corner, the corner stop sits on the first hole
@@ -145,6 +167,14 @@ export const SIZE_PRESETS: { label: string; widthMm: number; heightMm: number }[
 
 export interface Rect { x: number; y: number; w: number; h: number }
 
+/** The bounding box of a w x h image turned by deg degrees. */
+export function rotatedSize(w: number, h: number, deg: number): [number, number] {
+  const a = (deg * Math.PI) / 180, c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+  return [w * c + h * s, w * s + h * c];
+}
+/** An angle in (-180, 180]. */
+export const normAngle = (d: number) => { const a = ((((d + 180) % 360) + 360) % 360) - 180; return a === -180 ? 180 : a; };
+
 /** Board size, the artwork area inside the border, and where the image is drawn (all mm). */
 export function boardLayout(s: MachineSettings, imgW: number, imgH: number): { wMm: number; hMm: number; art: Rect; draw: Rect } {
   const m = Math.max(0, s.marginMm);
@@ -165,6 +195,35 @@ export function boardLayout(s: MachineSettings, imgW: number, imgH: number): { w
 }
 
 export const V_ANGLES = [30, 60, 90, 120];
+
+export const FEED_PRESETS = ["Careful", "Standard", "Aggressive"] as const;
+/** Settings a preset writes. */
+export const FEED_KEYS = ["vFeed", "vPlunge", "millFeed", "millPlunge", "millStepdown", "millStepover", "surfFeed", "surfStepdown", "surfStepover"] as const;
+/** Settings a preset reads: change one and the preset is worked out again. */
+export const BIT_KEYS = ["rpm", "vAngle", "vDia", "vFlutes", "pocketDepth", "millDia", "millFlutes", "millLen", "surfDia", "surfFlutes"] as const;
+
+/**
+ * Feeds and depths per pass from the bits, for hardwood: chip load (mm per tooth) grows with the
+ * cutter's diameter and is capped; feed = rpm x flutes x chip load. A V-bit is rated on the width it
+ * actually cuts at the pocket's depth.
+ */
+export function presetFeeds(s: MachineSettings, k: number) {
+  const ck = [0.006, 0.01, 0.015][k], cap = [0.05, 0.08, 0.11][k], plunge = [0.25, 0.33, 0.5][k];
+  const chip = (d: number) => Math.min(cap, Math.max(0.008, d * ck));
+  const feed = (d: number, fl: number) => Math.min(8000, Math.max(100, Math.round((s.rpm * Math.max(1, fl) * chip(d)) / 50) * 50));
+  const r10 = (v: number) => Math.max(20, Math.round(v / 10) * 10);
+  const tan = Math.tan(((Math.min(s.vAngle, 120) / 2) * Math.PI) / 180);
+  const vEff = Math.min(s.vDia, Math.max(1, 2 * s.pocketDepth * tan));
+  const vFeed = feed(vEff, s.vFlutes), millFeed = feed(s.millDia, s.millFlutes), surfFeed = feed(s.surfDia, s.surfFlutes);
+  return {
+    vFeed, vPlunge: r10(vFeed * plunge),
+    millFeed, millPlunge: r10(millFeed * plunge),
+    millStepdown: Math.max(0.2, Math.round(Math.min(s.millDia * [0.25, 0.5, 0.8][k], s.millLen * 0.8) * 10) / 10),
+    millStepover: [35, 45, 55][k],
+    surfFeed, surfStepdown: [0.3, 0.5, 1][k], surfStepover: [35, 45, 60][k],
+    chips: { v: chip(vEff), mill: chip(s.millDia), surf: chip(s.surfDia) },
+  };
+}
 
 export interface Derived {
   surfTotal: number; // worst case: removed above the first inlay after the last round
@@ -201,6 +260,13 @@ export function derive(s: MachineSettings, base: Wood, tones: Wood[]): Derived {
     const turned = s.widthMm <= s.machineY && s.heightMm <= s.machineX;
     warnings.push(`The board (${fmt(s.widthMm, 0)} × ${fmt(s.heightMm, 0)} mm) is bigger than the machine's work area (${fmt(s.machineX, 0)} × ${fmt(s.machineY, 0)} mm)${turned ? ". Turn the board a quarter: swap width and height in step 1." : "."}`);
   }
+  // the bits themselves
+  const vReach = Math.max(0, (s.vDia - s.vTip) / 2) / tan; // how deep the cone goes
+  if (vReach < plugDepth) warnings.push(`The ${fmt(s.vDia)} mm V-bit's cone is only ${fmt(vReach)} mm deep at ${s.vAngle}°, but plugs are cut ${fmt(plugDepth)} mm deep: its shank would rub the walls. Use a wider V-bit or shallower pockets.`);
+  if (s.vTip > 0) warnings.push(`The V-bit has a ${fmt(s.vTip)} mm flat tip; the files assume a sharp point, so lines thinner than ${fmt(s.vTip)} mm won't come out and walls sit ${fmt(s.vTip / 2)} mm off.`);
+  if (s.millOn && s.millLen < s.pocketDepth) warnings.push(`The end mill cuts only ${fmt(s.millLen)} mm deep, less than the ${fmt(s.pocketDepth)} mm pocket.`);
+  if (s.millOn && s.millStepdown > s.millLen) warnings.push(`Depth per pass (${fmt(s.millStepdown)} mm) is more than the end mill's cutting length (${fmt(s.millLen)} mm).`);
+  if (s.millOn && s.millShank < s.millDia - 0.01) warnings.push(`The end mill's shank (${fmt(s.millShank)} mm) is thinner than its cutter (${fmt(s.millDia)} mm): check the numbers, the shank holds it.`);
   const left = base.thickness - surfTotal - s.pocketDepth;
   if (left < 4) {
     warnings.push(`Only ${fmt(left)} mm of ${base.name} would remain under the pockets. Use a thicker base or shallower pockets.`);
