@@ -389,7 +389,8 @@ ul.setlist li:first-child { border-top: 0; }
 .tip h4 { margin: 0; font: 600 11px var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--turq); }
 .tip p { margin: 0; font-size: 13px; color: var(--ink-2); }
 /* foldable sections */
-.panel .sec > h3[role="button"] { cursor: pointer; user-select: none; color: var(--ink); font-weight: 700; }
+.panel .sec > h3[role="button"] { cursor: pointer; user-select: none; color: var(--ink); font-weight: 700; background: var(--paper-3); margin-left: -10px; margin-right: -10px; padding: 7px 10px; border-radius: 6px; }
+.panel .sec > h3[role="button"]:hover { background: #d3c3a5; }
 .panel .sec > h3[role="button"] > span { color: var(--ink-2); }
 .panel .sec > h3[role="button"]::before { color: var(--ink-2) !important; }
 .panel .sec > h3[role="button"]::before { content: "▾"; display: inline-block; width: 1em; color: var(--ink-3); transition: transform 0.15s; }
