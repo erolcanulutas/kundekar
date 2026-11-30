@@ -49,7 +49,19 @@ export interface RoundStory {
   vAngle: number;
 }
 
-export type Story = FixingStory | RoundStory;
+/** Cutting the kit itself: one sheet on the bare spoilboard, its parts laid out as nested. */
+export interface KitStory {
+  kind: "kit";
+  pitch: number;
+  table: Table;
+  sheet: { x: number; y: number; w: number; h: number; t: number }; // plan: bottom-left corner and size
+  parts: number[][][]; // each part's loops in plan (outer first, then its holes)
+  washers: boolean; // held by washers (or screws) at the edges, else tape + CA
+  border: number;
+  label: string;
+}
+
+export type Story = FixingStory | RoundStory | KitStory;
 
 export interface StepInfo { title: string; caption: string }
 
@@ -622,6 +634,154 @@ export function createViewer(host: HTMLElement): Viewer {
     return steps;
   }
 
+  function kit(s: KitStory): Step[] {
+    const sh = s.sheet;
+    world.add(spoilboard(s.table, s.pitch));
+    const PLY = new THREE.Color("#d9c398"), KITC = new THREE.Color("#9fc7bf");
+    const sheetM = mat("#d9c398"), partM = mat("#d9c398");
+    const sheetG = new THREE.Group();
+    // the skeleton: the sheet with every part's outline as a hole, so the parts can lift out of it
+    const rect = [sh.x, sh.y, sh.x + sh.w, sh.y, sh.x + sh.w, sh.y + sh.h, sh.x, sh.y + sh.h];
+    const skel = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf([rect, ...s.parts.map((p) => p[0]).filter(Boolean)]), { depth: sh.t, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), sheetM);
+    skel.castShadow = skel.receiveShadow = true;
+    sheetG.add(skel);
+    const parts = s.parts.map((loops) => {
+      const m = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf(loops), { depth: sh.t, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), partM);
+      m.castShadow = m.receiveShadow = true;
+      sheetG.add(m);
+      return { m };
+    });
+    // one cut per loop, holes first as the file does, so no lines jump between them
+    const cuts = s.parts.flatMap((loops) => [...loops.slice(1), loops[0]].filter(Boolean).map((l) => {
+      const tr = pathTrack([l], sh.t + 0.15, "#2a211a");
+      let len = 0;
+      for (let i = 0, n = l.length / 2, k = n - 1; i < n; k = i++) len += Math.hypot(l[2 * i] - l[2 * k], l[2 * i + 1] - l[2 * k + 1]);
+      sheetG.add(tr.line);
+      return { tr, len };
+    }));
+    world.add(sheetG);
+    // what holds it: tape and CA under it, or washers bolted into the grid holes just outside its edges
+    const tape = new THREE.Group();
+    const t1 = boxAt(sh.w - 4, 0.3, sh.h - 4, BLUE); t1.position.set(sh.x + sh.w / 2, 0.15, -(sh.y + sh.h / 2));
+    tape.add(t1);
+    for (let k = 0; k < 9; k++) {
+      const d = new THREE.Mesh(new THREE.SphereGeometry(2.2, 10, 6), mat("#e8d27a", { roughness: 0.2 }));
+      d.scale.y = 0.35; d.position.set(sh.x + sh.w * (0.15 + 0.7 * ((k * 0.37) % 1)), 0.5, -(sh.y + sh.h * (0.15 + 0.7 * ((k * 0.61) % 1))));
+      tape.add(d);
+    }
+    const holds: THREE.Group[] = [];
+    if (s.washers) {
+      const t = s.table, xs: number[] = [], ys: number[] = [];
+      for (let x = t.x0 + t.holeOff; x <= t.x0 + t.w - t.holeOff + 0.01; x += s.pitch) xs.push(x);
+      for (let y = t.y0 + t.holeOff; y <= t.y0 + t.h - t.holeOff + 0.01; y += s.pitch) ys.push(y);
+      const R = 15; // 30 mm washer
+      const along = (v: number[], a: number, b: number) => { const ok = v.filter((q) => q > a + R && q < b - R); return ok.length <= 3 ? ok : [ok[0], ok[Math.floor(ok.length / 2)], ok[ok.length - 1]]; };
+      const edge = (pts: [number, number][]) => pts.forEach(([x, y]) => {
+        const g = new THREE.Group();
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 1.6, 28), STEEL); w.castShadow = true; w.position.y = 0.8;
+        g.add(w, bolt(0, 0, 1.6));
+        g.position.set(x, sh.t, -y);
+        holds.push(g);
+      });
+      const screw = (pts: [number, number][]) => pts.forEach(([x, y]) => {
+        const g = new THREE.Group();
+        const hd = new THREE.Mesh(new THREE.CylinderGeometry(4, 4, 1.4, 16), STEEL); hd.position.y = 0.7; hd.castShadow = true;
+        g.add(hd); g.position.set(x, sh.t, -y); holds.push(g);
+      });
+      // a hole 2..14 mm outside an edge takes a washer there; an edge without one is screwed through its border
+      const out = (v: number[], e: number, dir: number) => v.find((q) => (q - e) * dir >= 2 && (q - e) * dir <= 14);
+      const inset = Math.max(8, s.border / 2);
+      const L = out(xs, sh.x, -1), Rt = out(xs, sh.x + sh.w, 1), B = out(ys, sh.y, -1), Tp = out(ys, sh.y + sh.h, 1);
+      const ay = along(ys, sh.y, sh.y + sh.h), ax = along(xs, sh.x, sh.x + sh.w);
+      const third = (a: number, b: number) => [a + (b - a) * 0.15, (a + b) / 2, a + (b - a) * 0.85];
+      if (L !== undefined && ay.length) edge(ay.map((y) => [L, y])); else screw(third(sh.y, sh.y + sh.h).map((y) => [sh.x + inset, y]));
+      if (Rt !== undefined && ay.length) edge(ay.map((y) => [Rt, y])); else screw(third(sh.y, sh.y + sh.h).map((y) => [sh.x + sh.w - inset, y]));
+      if (B !== undefined && ax.length) edge(ax.map((x) => [x, B])); else screw(third(sh.x, sh.x + sh.w).map((x) => [x, sh.y + inset]));
+      if (Tp !== undefined && ax.length) edge(ax.map((x) => [x, Tp])); else screw(third(sh.x, sh.x + sh.w).map((x) => [x, sh.y + sh.h - inset]));
+      world.add(...holds);
+    } else world.add(tape);
+    const tool = spindle("end");
+    world.add(tool);
+    const away = new THREE.Vector3(sh.x + sh.w * 0.6, sh.t + 140, -(sh.y + sh.h * 0.5));
+    frameTable(s.table);
+
+    reset = () => {
+      sheetG.visible = false; sheetG.position.set(0, 60, 0);
+      parts.forEach((p) => p.m.position.set(0, 0, 0));
+      cuts.forEach((c) => { c.tr.at(0); c.tr.line.visible = false; });
+      partM.color.copy(PLY);
+      tape.visible = false; tape.children.forEach((c, i) => { c.visible = i === 0; });
+      holds.forEach((h) => { h.visible = false; });
+      tool.visible = false; tool.position.copy(away);
+    };
+    const drop: Step = {
+      title: "Sheet down", caption: s.washers ? `Lay the ${s.label} on the bare spoilboard, its edges just inside a row and a column of holes.` : `Push the ${s.label} down on the tape and press for 30 s.`, dur: 2.4,
+      run: (p) => { sheetG.visible = true; sheetG.position.y = (s.washers ? 0 : 0.6) + 60 * (1 - seg(p, 0, 0.7)); },
+    };
+    const steps: Step[] = [];
+    if (s.washers) {
+      steps.push(drop, {
+        title: "Washers", caption: "Bolt big washers (M6 × 30 mm) into the holes just outside the sheet, overlapping its edge. Where no hole is close, screw through the edge. The parts keep clear of them.", dur: 3,
+        run: (p) => holds.forEach((h, k) => {
+          const q = seg(p, (k / holds.length) * 0.7, (k / holds.length) * 0.7 + 0.3);
+          h.visible = q > 0; h.position.y = sh.t + 25 * (1 - q); h.rotation.y = q * TAU;
+        }),
+      });
+    } else {
+      steps.push({
+        title: "Tape and CA", caption: "Blue tape on the spoilboard and on the sheet's back, a few drops of CA between. Nothing at the edges, so the parts can sit close to them.", dur: 2.4,
+        run: (p) => {
+          tape.visible = true;
+          tape.children.forEach((c, i) => { c.visible = i === 0 ? p > 0 : seg(p, 0.35 + i * 0.06, 0.4 + i * 0.06) > 0; });
+          (tape.children[0] as THREE.Mesh).scale.x = Math.max(0.01, seg(p, 0, 0.35));
+        },
+      }, drop);
+    }
+    steps.push({
+      title: "Zero", caption: "Zero X0 Y0 on the sheet's bottom-left corner and Z0 on its top.", dur: 2.6,
+      run: (p) => {
+        tool.visible = true;
+        const a = seg(p, 0, 0.6), c = seg(p, 0.6, 1);
+        tool.position.set(lerp(away.x, sh.x, a), lerp(away.y, sh.t + 30, a) - 30 * c, lerp(away.z, -sh.y, a));
+        (tool.userData.rot as THREE.Group).rotation.y = p * 40;
+      },
+    });
+    const total = cuts.reduce((a, q) => a + q.len, 0) || 1;
+    steps.push({
+      title: "Cut", caption: "The file drills the bolt holes and their flat pockets, then ramps round each outline. Small tabs hold the parts in the sheet to the end.", dur: Math.min(10, 4 + parts.length * 0.5),
+      run: (p) => {
+        tool.visible = true;
+        const a = seg(p, 0, 0.06), c = seg(p, 0.06, 0.95), d = seg(p, 0.95, 1);
+        let acc = 0, pos: THREE.Vector3 | null = null;
+        for (const q of cuts) {
+          const f = Math.min(1, Math.max(0, (c * total - acc) / q.len));
+          acc += q.len;
+          q.tr.line.visible = f > 0;
+          if (f <= 0) { q.tr.line.geometry.setDrawRange(0, 0); continue; }
+          const at = q.tr.at(f);
+          if (f < 1 || !pos) pos = at;
+          if (f < 1) break;
+        }
+        if (!pos) {
+          const st = cuts[0]?.tr.at(0.0001) ?? new THREE.Vector3(sh.x, 0, -sh.y);
+          cuts[0]?.tr.line.geometry.setDrawRange(0, 0);
+          tool.position.set(lerp(sh.x, st.x, a), sh.t + 30 * (1 - a), lerp(-sh.y, st.z, a));
+        } else tool.position.set(pos.x, 1 + 140 * d, pos.z);
+        (tool.userData.rot as THREE.Group).rotation.y = p * 300;
+      },
+    });
+    steps.push({
+      title: "Lift out", caption: "Lift the sheet off (a putty knife under taped sheets), cut the tabs and sand them flush. Keep the kit with your machine.", dur: 3,
+      run: (p) => {
+        tool.visible = false;
+        cuts.forEach((q) => { q.tr.line.visible = false; });
+        parts.forEach((q, k) => { q.m.position.y = 28 * ease(seg(p, (k / parts.length) * 0.5, (k / parts.length) * 0.5 + 0.5)); });
+        partM.color.lerpColors(PLY, KITC, seg(p, 0.2, 0.8));
+      },
+    });
+    return steps;
+  }
+
   return {
     show(story) {
       running = false; auto = false;
@@ -629,7 +789,7 @@ export function createViewer(host: HTMLElement): Viewer {
       world.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
       world = new THREE.Group();
       scene.add(world);
-      steps = story.kind === "fixing" ? fixing(story) : round(story);
+      steps = story.kind === "fixing" ? fixing(story) : story.kind === "kit" ? kit(story) : round(story);
       cur = 0; t = 0;
       apply(0, 0);
       resize();

@@ -22,7 +22,7 @@ import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
 import type { Tone } from "./core/simplify";
 import type { Part3D, StepInfo, Story, Viewer } from "./scene3d";
-import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
+import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, placer, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
 import { figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
 // ---------------------------------------------------------------- state
@@ -1083,6 +1083,7 @@ function startNest(budgetMs: number) {
       }
     }
     if (P.step === "fixing" && !$("[data-fxset][data-busy]")) $$('[data-live="fxsheet"]').forEach((el) => (el.innerHTML = fixingLive().sheet));
+    if (r.done && P.step === "fixing" && view === "3d" && fix3d === "kit" && !viewer?.playing()) render3d(); // show the better layout
   };
   nestWorker.postMessage({ id, items, s: f, maxW: mw, maxH: mh, budgetMs, seed: Math.floor(Math.random() * 2 ** 31) } satisfies NestRequest);
 }
@@ -1123,7 +1124,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
       return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, items)}</button>
         <p class="hint nest-status">${status}</p>
         ${one}
-        <p class="kp-files"><button class="btn primary small" data-fxset ${nest?.running ? "disabled" : ""}>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
+        <p class="kp-files"><button class="btn small" data-s3kit>▶ Show it in 3D</button><button class="btn primary small" data-fxset ${nest?.running ? "disabled" : ""}>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
         <p class="hint">${sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
     })(),
     info: `<dt>Bolts to buy</dt><dd>${boltCount(items)} × ${boltLength(f)}</dd>
@@ -1457,7 +1458,8 @@ let viewer: Viewer | null = null;
 let scene3d: typeof import("./scene3d") | null = null;
 let storyKey = "";
 let s3Steps: StepInfo[] = [];
-let fix3d: "base" | "thin" = "base"; // which board the Fixing step shows in 3D
+let fix3d: "base" | "thin" | "kit" = "base"; // what the Fixing step shows in 3D
+let s3sheet = 0; // which kit sheet, when the set takes several
 
 /** The thinnest board under THIN_MM, if any. */
 const thinWood = () => [P.base, ...P.tones].filter((w) => w.thickness < THIN_MM).sort((a, b) => a.thickness - b.thickness)[0];
@@ -1515,6 +1517,22 @@ function buildStory(): { story: Story; key: string } {
     };
     return { story, key: `r:${i}:${jobId}:${kitKey}:${JSON.stringify(s)}` };
   }
+  if (fix3d === "kit" && kitItems(f).length) {
+    const items = kitItems(f), { sheets } = kitSheets(f), k = Math.min(s3sheet, sheets.length - 1), sh = sheets[k];
+    // the sheet's corner 5 mm in from the front-left hole, so washers on that row and column overlap it; pulled in if the table is short
+    const hole = -ARM / 2;
+    const sx = Math.max(table.x0 + 5, Math.min(hole + 5, table.x0 + table.w - 5 - sh.w));
+    const sy = Math.max(table.y0 + 5, Math.min(hole + 5, table.y0 + table.h - 5 - sh.h));
+    const parts = sh.parts.map((pl) => {
+      const is = items[pl.item].s, at = placer(partDefs(is, is.tool / 2)[pl.id], pl);
+      return outlines(is)[pl.id].map((l) => { const o: number[] = []; for (let i = 0; i < l.length; i += 2) { const [x, y] = at(l[i], l[i + 1]); o.push(sx + x, sy + y); } return o; });
+    });
+    return {
+      story: { kind: "kit", pitch: f.pitch, table, sheet: { x: sx, y: sy, w: sh.w, h: sh.h, t: sh.thick }, parts, washers: !!s.fxHold, border: f.border,
+        label: `${Math.ceil(sh.w)} × ${Math.ceil(sh.h)} × ${sh.thick} mm sheet` },
+      key: `k:${k}:${JSON.stringify(sh)}:${kitKey}:${s.fxHold}`,
+    };
+  }
   const W = work?.wMm ?? s.widthMm, H = work?.hMm ?? s.heightMm;
   const tw = fix3d === "thin" ? thinWood() ?? { thickness: 4, color: P.tones[0]?.color ?? P.base.color } : P.base;
   const T = tw.thickness;
@@ -1544,7 +1562,7 @@ async function render3d() {
   if (key !== storyKey) { storyKey = key; s3Steps = viewer.show(story); }
   updateS3Bar();
   const foot = $(".stage-foot");
-  if (foot) foot.innerHTML = `<span>3D: drag to turn, right-drag to move, wheel to zoom</span><span>${P.step === "rounds" ? `Round ${selRound + 1}` : "Setting up the base board"}</span>`;
+  if (foot) foot.innerHTML = `<span>3D: drag to turn, right-drag to move, wheel to zoom</span><span>${P.step === "rounds" ? `Round ${selRound + 1}` : story.kind === "kit" ? "Cutting the kit" : "Setting up the base board"}</span>`;
 }
 
 function updateS3Bar() {
@@ -1556,7 +1574,10 @@ function updateS3Bar() {
   if (pb) pb.textContent = viewer.playing() ? "❚❚ Pause" : "▶ Play";
   const mode = $(".s3-mode");
   if (mode) mode.innerHTML = P.step === "fixing"
-    ? `<span class="seg" role="group" aria-label="Board"><button data-s3mode="base" aria-pressed="${fix3d === "base"}">Base board</button><button data-s3mode="thin" aria-pressed="${fix3d === "thin"}">Thin board</button></span>` : "";
+    ? `<span class="seg" role="group" aria-label="Board"><button data-s3mode="base" aria-pressed="${fix3d === "base"}">Base board</button><button data-s3mode="thin" aria-pressed="${fix3d === "thin"}">Thin board</button><button data-s3mode="kit" aria-pressed="${fix3d === "kit"}" ${kitItems(fxSettings()).length ? "" : "disabled"}>Kit sheet</button></span>${(() => {
+      const n = fix3d === "kit" ? kitSheets(fxSettings()).sheets.length : 1;
+      return n > 1 ? ` <span class="seg" role="group" aria-label="Sheet">${Array.from({ length: n }, (_, j) => `<button data-s3sheet="${j}" aria-pressed="${Math.min(s3sheet, n - 1) === j}">Sheet ${j + 1}</button>`).join("")}</span>` : "";
+    })()}` : "";
   const cap = $(".s3-cap");
   if (cap) cap.textContent = s3Steps[k] ? `${k + 1}. ${s3Steps[k].caption}` : "";
 }
@@ -2256,8 +2277,10 @@ function bindShell() {
     const t = e.target as HTMLElement;
     const v = t.closest<HTMLElement>("[data-view]")?.dataset.view as View | undefined;
     if (v) { view = v; renderStage(); }
-    const s3m = t.closest<HTMLElement>("[data-s3mode]")?.dataset.s3mode as "base" | "thin" | undefined;
+    const s3m = t.closest<HTMLElement>("[data-s3mode]")?.dataset.s3mode as "base" | "thin" | "kit" | undefined;
     if (s3m) { fix3d = s3m; render3d(); return; }
+    const s3s = t.closest<HTMLElement>("[data-s3sheet]")?.dataset.s3sheet;
+    if (s3s !== undefined) { s3sheet = Number(s3s); render3d(); return; }
     const s3 = t.closest<HTMLElement>("[data-s3]")?.dataset.s3;
     if (s3 && viewer) {
       if (s3 === "play") { if (viewer.playing()) viewer.pause(); else viewer.play(); }
@@ -2363,6 +2386,7 @@ function bindPanel() {
       for (const [key, v] of Object.entries(SIZES[id][k])) { const mk = FX_KEYS[key as keyof FixtureSettings]; if (mk) P.settings[mk] = v as number; }
       touch(false); renderPanel(); return;
     }
+    if (t.closest("[data-s3kit]")) { fix3d = "kit"; s3sheet = 0; view = "3d"; renderStageShell(); setTimeout(() => viewer?.goto(0, true), 400); return; }
     if (t.closest("[data-s3thin]")) { fix3d = "thin"; view = "3d"; renderStageShell(); setTimeout(() => viewer?.goto(0, true), 400); return; }
     const figb = t.closest<HTMLElement>("[data-fig]");
     if (figb) { openFigure(figb); return; }
