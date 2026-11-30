@@ -423,7 +423,7 @@ export function createViewer(host: HTMLElement): Viewer {
 
   /** Close-up of the board's corner from low at the front right: the stop's height against the board's. */
   function cornerPose(T: number) {
-    return { pos: new THREE.Vector3(80, T + 40, 105), target: new THREE.Vector3(0, T * 0.8, 0) }; // looking straight at the corner: board, stop and their heights
+    return { pos: new THREE.Vector3(92, T * 1.4 + 40, 93), target: new THREE.Vector3(12, T * 1.2, -12) }; // looking straight at the corner: board, stop and their heights
   }
   /** Move the camera between the overview (k = 0) and the corner close-up (k = 1). */
   function camBlend(T: number, k: number) {
