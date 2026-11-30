@@ -390,7 +390,7 @@ export function figSection(kind: SectionKind, baseColor: string, plugColor: stri
   return g + "</svg>";
 }
 
-export type TapeStep = "spoil" | "back" | "ca" | "press" | "lift" | "carpet";
+export type TapeStep = "spoil" | "back" | "flip" | "ca" | "press" | "lift" | "carpet";
 
 /** Holding a thin board down with tape: one cross-section per step. */
 export function figTape(step: TapeStep, boardColor: string): string {
@@ -401,15 +401,21 @@ export function figTape(step: TapeStep, boardColor: string): string {
   const stop = `<rect x="4" y="-26" width="11" height="4" fill="${TURQ_S}" stroke="${TURQ}" stroke-width="0.6"/>`; // a low corner stop, under the board's top
   const tapeLow = `<rect x="16" y="-24" width="90" height="2" fill="${BLUE}"/>`;
   const board = (y: number, tilt = 0) => `<g transform="rotate(${tilt} 16 ${-y})"><rect x="16" y="${-y - 6}" width="90" height="6" fill="${boardColor}" stroke="${INK}" stroke-width="0.6"/><rect x="16" y="${-y}" width="90" height="2" fill="${BLUE}"/></g>`;
-  const dots = [26, 44, 62, 80, 96].map((x) => `<ellipse cx="${x}" cy="-25.2" rx="3" ry="1.2" fill="${CA}"/>`).join("");
+  const dots = [22, 30, 38, 46, 54, 62, 70, 78, 86, 94, 100].map((x) => `<ellipse cx="${x}" cy="-25.2" rx="2.4" ry="1.1" fill="${CA}"/>`).join("");
+  // the board face down on the bench, its back (taped) up
+  const faceDown = (y: number) => `<rect x="16" y="${-y - 6}" width="90" height="6" fill="${boardColor}" stroke="${INK}" stroke-width="0.6"/><rect x="16" y="${-y - 8}" width="90" height="2" fill="${BLUE}"/>`;
   const label = (x: number, y: number, t: string, anchor = "start") => text(x, y, t, 5.5, `fill="${INK}" class="figlabel" text-anchor="${anchor}"`);
   g += spoil + stop;
   if (step === "spoil") {
     g += tapeLow + label(60, 8, "blue tape on the spoilboard, rubbed flat", "middle");
   } else if (step === "back") {
-    g += board(48) + label(60, 58, "blue tape on the board's back", "middle") + tapeLow;
+    g += tapeLow + faceDown(40) + label(60, 58, "board face down: blue tape on its back", "middle");
+  } else if (step === "flip") {
+    g += tapeLow + `<g transform="rotate(-150 61 -46)">${faceDown(43)}</g>`;
+    g += `<path d="M28 -62 A 34 18 0 0 1 96 -62" stroke="${INK}" stroke-width="0.9" fill="none"/>` + arrow(94, 63, 97, 60, 0.9);
+    g += label(60, 8, "flip it over: tape side down", "middle");
   } else if (step === "ca") {
-    g += tapeLow + dots + label(60, 34, "a few drops of CA on the tape", "middle");
+    g += tapeLow + dots + label(60, 34, "CA dots spread over the whole tape", "middle") + label(60, 42, "(a few mm in from its edges)", "middle");
   } else if (step === "press") {
     g += tapeLow + dots.replace(/ry="1.2"/g, 'ry="0.8"') + board(24.4);
     g += arrow(60, 60, 60, 38, 1.2) + label(66, 50, "push into the corner, press 30 s");

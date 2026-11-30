@@ -1201,7 +1201,7 @@ function renderFixing(): string {
           <button data-fxhold="0" aria-pressed="${!s.fxHold}">Tape + CA</button><button data-fxhold="1" aria-pressed="${!!s.fxHold}">Washers or screws</button></span>
           <span class="hint">${s.fxHold
             ? "Bolt big washers (M6 × 30 mm) into the spoilboard holes just outside the sheet so they overlap its edge by about 10 mm, or screw through its edge into the spoilboard. The parts are laid out 25 mm in from every edge, clear of them."
-            : "Blue painter's tape on the spoilboard and on the sheet's back, a few drops of CA between, press 30 s. Nothing at the edges, so the parts can sit close to them. Lift the sheet with a putty knife afterwards."}
+            : "Blue painter's tape on the spoilboard and on the sheet's back (face down on the bench), CA dots spread evenly over the spoilboard tape, then flip the sheet over onto it and press 30 s. Nothing at the edges, so the parts can sit close to them. Lift the sheet with a putty knife afterwards."}
             Zero X0 Y0 on the sheet's bottom-left corner and Z0 on its top.</span></div>
         <div data-live="fxsheet"></div></div>
       <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
@@ -1221,8 +1221,9 @@ function renderFixing(): string {
           <p>Under ${THIN_MM} mm, a board bows when clamps press its edges and the cut goes uneven, and the cutters run past its edges low enough to hit a full-height corner stop. So for thin boards:</p>
           <ol class="figs">
             ${fig(figTape("spoil", c), "Rub blue painter's tape onto the spoilboard where the board goes, tight against the corner stop.")}
-            ${fig(figTape("back", c), "Tape the board's back the same way. The two tapes are what the glue holds; the wood never touches it.")}
-            ${fig(figTape("ca", c), "A few drops of thin CA (super glue) on the spoilboard tape, spread out. Not near the edges.")}
+            ${fig(figTape("back", c), "Lay the board face down and tape its back the same way, rubbed flat. The two tapes are what the glue holds; the wood never touches it.")}
+            ${fig(figTape("flip", c), "Flip the board over, tape side down, ready to go on.")}
+            ${fig(figTape("ca", c), "Thin CA (super glue) in small dots spread evenly over the whole spoilboard tape, a few mm in from its edges, so every part of the board is held.")}
             ${fig(figTape("press", c), "Push the board into the corner stop and press 30 s. A puff of activator sets it at once.")}
             ${fig(figTape("lift", c), "When the files are done, slide a putty knife under the board, lift, and peel both tapes off.")}
             ${fig(figTape("carpet", c), "Or use double-sided carpet tape instead: strips under the whole board, press hard. Quicker, a little less rigid.")}

@@ -256,6 +256,28 @@ export function createViewer(host: HTMLElement): Viewer {
     return g;
   }
 
+  /** CA dots spread evenly over a plan rectangle, a little in from its edges. */
+  function caDots(x0: number, y0: number, w: number, h: number) {
+    const g = new THREE.Group();
+    const dotM = mat("#e8d27a", { roughness: 0.2 }), geo = new THREE.SphereGeometry(2, 10, 6);
+    const nx = Math.max(2, Math.round(w / 45)), ny = Math.max(2, Math.round(h / 45)), m = 8;
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+      const d = new THREE.Mesh(geo, dotM);
+      const jx = (((i * 7 + j * 3) % 5) - 2) * 2.5, jy = (((i * 3 + j * 5) % 5) - 2) * 2.5;
+      d.scale.y = 0.35;
+      d.position.set(x0 + m + ((w - 2 * m) * (i + 0.5)) / nx + jx, 0.5, -(y0 + m + ((h - 2 * m) * (j + 0.5)) / ny + jy));
+      g.add(d);
+    }
+    return g;
+  }
+  /** Turn a group about the plan-x axis through (height cy, plan y py): flipping a board over. */
+  function flipX(g: THREE.Object3D, th: number, cy: number, py: number, lift: number) {
+    const cz = -py, c = Math.cos(th), s = Math.sin(th);
+    g.rotation.set(th, 0, 0);
+    g.position.y = cy - (cy * c - cz * s) + lift;
+    g.position.z = cz - (cy * s + cz * c);
+  }
+
   function boardMesh(b: Board3D) {
     const m = boxAt(b.w, b.t, b.h, mat(b.color));
     m.position.set(b.w / 2, b.t / 2, -b.h / 2);
@@ -376,15 +398,14 @@ export function createViewer(host: HTMLElement): Viewer {
     const board = boardMesh(b);
     world.add(board);
     const tape = new THREE.Group();
+    const flipBoard = new THREE.Group(); // flips the board over before it goes down
+    world.remove(board); flipBoard.add(board); world.add(flipBoard);
     if (s.thin) {
       const t1 = boxAt(b.w - 4, 0.3, b.h - 4, BLUE); t1.position.set(b.w / 2, 0.15, -b.h / 2);
-      tape.add(t1);
-      for (let k = 0; k < 7; k++) {
-        const d = new THREE.Mesh(new THREE.SphereGeometry(2.2, 10, 6), mat("#e8d27a", { roughness: 0.2 }));
-        d.scale.y = 0.35; d.position.set(b.w * (0.2 + 0.6 * ((k * 0.37) % 1)), 0.5, -b.h * (0.2 + 0.6 * ((k * 0.61) % 1)));
-        tape.add(d);
-      }
+      tape.add(t1, caDots(2, 2, b.w - 4, b.h - 4));
       world.add(tape);
+      const back = boxAt(b.w - 4, 0.3, b.h - 4, BLUE); back.position.set(b.w / 2, -0.15, -b.h / 2);
+      board.add(back); // the board's own tape, on its back
     }
     const tool = spindle("end");
     world.add(tool);
@@ -398,6 +419,8 @@ export function createViewer(host: HTMLElement): Viewer {
       for (const o of others) { o.m.visible = false; o.bolts.forEach((x) => { x.visible = false; }); }
       board.visible = false; board.position.set(70, 0, -70);
       tape.visible = false; tape.children.forEach((c, i) => { c.visible = i === 0; });
+      if (tape.children[1]) tape.children[1].children.forEach((d) => { d.visible = false; });
+      flipBoard.rotation.set(0, 0, 0); flipBoard.position.set(0, 0, 0);
       tool.position.copy(tip0); tool.visible = false;
     };
     const steps: Step[] = [
@@ -416,20 +439,31 @@ export function createViewer(host: HTMLElement): Viewer {
     ];
     if (s.thin) {
       steps.push({
-        title: "Tape and CA", caption: "Thin board: blue tape on the spoilboard and on the board's back, a few drops of CA between. No clamps: they would bow it.", dur: 2.4,
+        title: "Tape and CA", caption: "Thin board: blue tape on the spoilboard, then CA dots spread evenly over all of it, a few mm in from the edges. No clamps: they would bow the board.", dur: 2.8,
         run: (p) => {
           tape.visible = true;
-          tape.children.forEach((c, i) => { c.visible = i === 0 ? p > 0 : seg(p, 0.35 + i * 0.07, 0.4 + i * 0.07) > 0; });
+          tape.children[0].visible = p > 0; tape.children[1].visible = true;
           (tape.children[0] as THREE.Mesh).scale.x = Math.max(0.01, seg(p, 0, 0.35));
+          const dots = tape.children[1].children;
+          dots.forEach((d, i) => { d.visible = seg(p, 0.4 + (0.55 * i) / dots.length, 0.42 + (0.55 * i) / dots.length) > 0; });
         },
       });
     }
     steps.push({
-      title: "Board in", caption: (s.thin ? "Push the board into the corner stop and press it down for 30 s." : "Push the board into the corner until both edges touch the stop.") + " Close up: the stop stays below the board's top.", dur: 3.6,
+      title: "Board in", caption: (s.thin ? "Tape the board's back too (face down on the bench), flip it over, push it into the corner stop and press it down for 30 s." : "Push the board into the corner until both edges touch the stop.") + " Close up: the stop stays below the board's top.", dur: s.thin ? 5 : 3.6,
       run: (p) => {
         board.visible = true;
+        if (s.thin) {
+          // face down with its tape up, flipped over, then down into the corner
+          const f = seg(p, 0, 0.3), a = seg(p, 0.3, 0.45), c = seg(p, 0.45, 0.62), up = Math.max(60, b.h / 2 + 20); // high enough to turn over
+          board.position.set(70 * (1 - c), 0.6 + up * (1 - a), -70 * (1 - c));
+          flipX(flipBoard, Math.PI * (1 - ease(f)), b.t / 2 + 0.6 + up, 70 + b.h / 2, 0);
+          if (f >= 1) { flipBoard.rotation.set(0, 0, 0); flipBoard.position.set(0, 0, 0); }
+          camBlend(b.t, seg(p, 0.68, 1));
+          return;
+        }
         const a = seg(p, 0, 0.28), c = seg(p, 0.28, 0.55);
-        board.position.set(70 * (1 - c), (s.thin ? 0.6 : 0) + 60 * (1 - a), -70 * (1 - c));
+        board.position.set(70 * (1 - c), 60 * (1 - a), -70 * (1 - c));
         camBlend(b.t, seg(p, 0.6, 1)); // then move in on the corner: the stop is lower than the board
       },
     });
@@ -659,15 +693,16 @@ export function createViewer(host: HTMLElement): Viewer {
       sheetG.add(tr.line);
       return { tr, len };
     }));
-    world.add(sheetG);
+    const flipSheet = new THREE.Group(); // flips a taped sheet over before it goes down
+    flipSheet.add(sheetG);
+    world.add(flipSheet);
     // what holds it: tape and CA under it, or washers bolted into the grid holes just outside its edges
     const tape = new THREE.Group();
     const t1 = boxAt(sh.w - 4, 0.3, sh.h - 4, BLUE); t1.position.set(sh.x + sh.w / 2, 0.15, -(sh.y + sh.h / 2));
-    tape.add(t1);
-    for (let k = 0; k < 9; k++) {
-      const d = new THREE.Mesh(new THREE.SphereGeometry(2.2, 10, 6), mat("#e8d27a", { roughness: 0.2 }));
-      d.scale.y = 0.35; d.position.set(sh.x + sh.w * (0.15 + 0.7 * ((k * 0.37) % 1)), 0.5, -(sh.y + sh.h * (0.15 + 0.7 * ((k * 0.61) % 1))));
-      tape.add(d);
+    tape.add(t1, caDots(sh.x + 2, sh.y + 2, sh.w - 4, sh.h - 4));
+    if (!s.washers) {
+      const back = boxAt(sh.w - 4, 0.3, sh.h - 4, BLUE); back.position.set(sh.x + sh.w / 2, -0.15, -(sh.y + sh.h / 2));
+      sheetG.add(back);
     }
     const holds: THREE.Group[] = [];
     if (s.washers) {
@@ -710,13 +745,22 @@ export function createViewer(host: HTMLElement): Viewer {
       parts.forEach((p) => p.m.position.set(0, 0, 0));
       cuts.forEach((c) => { c.tr.at(0); c.tr.line.visible = false; });
       partM.color.copy(PLY);
-      tape.visible = false; tape.children.forEach((c, i) => { c.visible = i === 0; });
+      tape.visible = false; tape.children[0].visible = true; tape.children[1].visible = true;
+      tape.children[1].children.forEach((d) => { d.visible = false; });
+      flipSheet.rotation.set(0, 0, 0); flipSheet.position.set(0, 0, 0);
       holds.forEach((h) => { h.visible = false; });
       tool.visible = false; tool.position.copy(away);
     };
     const drop: Step = {
-      title: "Sheet down", caption: s.washers ? `Lay the ${s.label} on the bare spoilboard, its edges just inside a row and a column of holes.` : `Push the ${s.label} down on the tape and press for 30 s.`, dur: 2.4,
-      run: (p) => { sheetG.visible = true; sheetG.position.y = (s.washers ? 0 : 0.6) + 60 * (1 - seg(p, 0, 0.7)); },
+      title: "Sheet down", caption: s.washers ? `Lay the ${s.label} on the bare spoilboard, its edges just inside a row and a column of holes.` : `Tape the back of the ${s.label} too (face down on the bench), flip it over, set it down on the tape and press for 30 s.`, dur: s.washers ? 2.4 : 4,
+      run: (p) => {
+        sheetG.visible = true;
+        if (s.washers) { sheetG.position.y = 60 * (1 - seg(p, 0, 0.7)); return; }
+        const f = seg(p, 0, 0.45), a = seg(p, 0.45, 0.85), up = Math.max(60, sh.h / 2 + 20);
+        sheetG.position.y = 0.6 + up * (1 - a);
+        flipX(flipSheet, Math.PI * (1 - ease(f)), sh.t / 2 + 0.6 + up, sh.y + sh.h / 2, 0);
+        if (f >= 1) { flipSheet.rotation.set(0, 0, 0); flipSheet.position.set(0, 0, 0); }
+      },
     };
     const steps: Step[] = [];
     if (s.washers) {
@@ -729,11 +773,13 @@ export function createViewer(host: HTMLElement): Viewer {
       });
     } else {
       steps.push({
-        title: "Tape and CA", caption: "Blue tape on the spoilboard and on the sheet's back, a few drops of CA between. Nothing at the edges, so the parts can sit close to them.", dur: 2.4,
+        title: "Tape and CA", caption: "Blue tape on the spoilboard, then CA dots spread evenly over all of it, a few mm in from the edges. Nothing holds the edges, so the parts can sit close to them.", dur: 2.8,
         run: (p) => {
           tape.visible = true;
-          tape.children.forEach((c, i) => { c.visible = i === 0 ? p > 0 : seg(p, 0.35 + i * 0.06, 0.4 + i * 0.06) > 0; });
+          tape.children[0].visible = p > 0;
           (tape.children[0] as THREE.Mesh).scale.x = Math.max(0.01, seg(p, 0, 0.35));
+          const dots = tape.children[1].children;
+          dots.forEach((d, i) => { d.visible = seg(p, 0.4 + (0.55 * i) / dots.length, 0.42 + (0.55 * i) / dots.length) > 0; });
         },
       }, drop);
     }
