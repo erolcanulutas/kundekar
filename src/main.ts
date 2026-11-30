@@ -18,7 +18,7 @@ import ProcessWorker from "./worker?worker";
 import GcodeWorker from "./gcode.worker?worker";
 import NestWorker from "./nest.worker?worker";
 import type { NestRequest, NestResponse } from "./nest.worker";
-import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
+import type { GcodeFile, GcodeRequest, GcodeResponse, ToolChange } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
 import type { Tone } from "./core/simplify";
 import type { Part3D, SimSpec, StepInfo, Story, Viewer } from "./scene3d";
@@ -709,6 +709,26 @@ function renderMachine(): string {
         <span class="hint">Sets every feed, plunge, depth per pass and stepover from the bits' diameters and flutes and your spindle speed, for hardwood. <b>Careful</b> for a light machine, a new bit or hard maple; <b>Aggressive</b> for a rigid machine and sharp bits. Change a bit and the feeds follow; type a feed yourself and it stays as you typed it.</span></div>
       <dl class="readout" data-live="chips">${chipReadout()}</dl>
     </div>
+    <div class="sec"><h3>Tool changes</h3>
+      <div class="field"><label>Changing bits</label><span class="seg" role="group" aria-label="Tool changes" style="flex-wrap:wrap">
+        <button data-toolchange="0" aria-pressed="${!s.toolChange}">One file per bit</button><button data-toolchange="1" aria-pressed="${s.toolChange === 1}">By hand at M6</button><button data-toolchange="2" aria-pressed="${s.toolChange === 2}">Automatic (ATC)</button></span>
+        <span class="hint">${!s.toolChange
+          ? "Each bit gets its own file; between files you change the bit and touch off Z. Works on every controller."
+          : s.toolChange === 1
+            ? "A step's files become one: the clear, then T# M6 where the machine stops for you to change the bit, then the V-carve. Your controller must handle M6 (Mach3, Mach4, LinuxCNC, grblHAL, UCCNC do; plain GRBL needs gSender's tool change or a sender that pauses at M6)."
+            : "A step's files become one, and the changer swaps the bits at each T# M6: RapidChange, a pneumatic ATC spindle, or any changer your controller drives from M6. Enter each bit's pocket number below; files can't be made without them."}</span></div>
+      ${s.toolChange ? `<div class="field"><label>After a change</label><span class="seg" role="group" aria-label="Tool length" style="flex-wrap:wrap">
+        <button data-toollen="0" aria-pressed="${!s.toolLen}">M6 macro measures it</button><button data-toollen="1" aria-pressed="${s.toolLen === 1}">G43 H# offsets</button><button data-toollen="2" aria-pressed="${s.toolLen === 2}">Stop to touch off Z</button></span>
+        <span class="hint">${!s.toolLen
+          ? "Your M6 macro measures the new bit on a tool setter (RapidChange and most ATC set-ups do), so Z carries over."
+          : s.toolLen === 1
+            ? "The file calls G43 H# with the tool's number: the lengths must be in your controller's tool table."
+            : "The file stops (M0) after each change: touch off Z on the same surface and set the same Z, then resume."}</span></div>
+      ${numField("tMill", "End mill: tool number", s.toolChange === 2 ? "Required." : "Empty: T1.", 0, 999, 1, "")}
+      ${numField("tV", "V-bit: tool number", s.toolChange === 2 ? "Required." : "Empty: T2.", 0, 999, 1, "")}
+      ${numField("tSurf", "Surfacing bit: tool number", s.toolChange === 2 ? "Required." : "Empty: T3.", 0, 999, 1, "")}
+      ${numField("tKit", "Kit end mill: tool number", "For the workholding kit's files. Empty: the end mill's number.", 0, 999, 1, "")}` : ""}
+    </div>
     <div class="sec"><h3>What this means</h3><dl class="readout" data-live="derived"></dl></div>
     <div class="sec" data-live="warns"></div>`;
 }
@@ -925,9 +945,9 @@ function renderRounds(): string {
               ? `Only a band ${fmt(s.plugBand)} mm wide round the plug's shapes is lowered, then the end mill cuts the piece out of the board, with tabs. Much less clearing, and the rest of the board stays whole for another plug.`
               : "Everything round the plug's shapes is lowered to the plug depth, out to the board's edges. Slower, and the board is used up."}</span>
             ${s.plugCut ? numField("plugBand", "Band round the plug", "", 1, 10, 0.5) : ""}</div>` : ""}`,
-        `<p class="tfiles">${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
-           <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>
-           ${cutsOut() ? `<button class="btn small" data-nc="plug:${i}:cutout:${p.wood}">↓ Cut out (end mill)</button>` : plugKeep(p, work!.wMm, work!.hMm).trim ? `<button class="btn small" data-nc="plug:${i}:trim:${p.wood}">↓ Trim (end mill)</button>` : ""}
+        `<p class="tfiles">${oneFile() ? `<button class="btn small" data-nc="plug:${i}:all:${p.wood}">↓ Plug: every bit in one file</button>` : `${s.millOn ? `<button class="btn small" data-nc="plug:${i}:clear:${p.wood}">↓ Clear (end mill)</button>` : ""}
+           <button class="btn small" data-nc="plug:${i}:v:${p.wood}">↓ V-carve (V-bit)</button>`}
+           ${oneFile() ? "" : cutsOut() ? `<button class="btn small" data-nc="plug:${i}:cutout:${p.wood}">↓ Cut out (end mill)</button>` : plugKeep(p, work!.wMm, work!.hMm).trim ? `<button class="btn small" data-nc="plug:${i}:trim:${p.wood}">↓ Trim (end mill)</button>` : ""}
            <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>${howto(pk, [
              w.thickness < THIN_MM
                ? [figTape("press", w.color), `Tape the ${fmt(w.thickness)} mm ${esc(w.name)} board into the ${fmt(plugStop(w.thickness).thick)} mm corner stop: blue tape and CA (step 6, Thin boards), no clamps. Along the stop's two edges the cutter stays above the stop and leaves a thin strip, low enough to clear the base when you glue.${plugStop(w.thickness).inSet ? "" : ` The set has no corner stop this low yet: add a ${fmt(plugStop(w.thickness).thick)} mm one in step 6.`}`]
@@ -955,12 +975,12 @@ function renderRounds(): string {
            ]))}
         ${s.millOn ? tick(`r${i}:clear`, `${clearNo} · Clear`,
           `${fmt(s.millDia, 1)} mm end mill: clears the wide floors of the pocket, ${fmt(D)} mm deep. ${fmt(r.pocketAreaMm2 / 100, 1)} cm² of pocket, from X ${fmt(b.x0, 0)}–${fmt(b.x1, 0)} and Y ${fmt(b.y0, 0)}–${fmt(b.y1, 0)} mm (board's top-left corner).`,
-          `<p class="tfiles"><button class="btn small" data-nc="pocket:${i}:clear">↓ Clear (${fmt(s.millDia, 1)} mm end mill)</button></p>${howto(`r${i}:clear`, [
+          `<p class="tfiles">${oneFile() ? `<button class="btn small" data-nc="pocket:${i}:all">↓ Pocket: clear, then V-carve (one file)</button>` : `<button class="btn small" data-nc="pocket:${i}:clear">↓ Clear (${fmt(s.millDia, 1)} mm end mill)</button>`}</p>${howto(`r${i}:clear`, [
              [figZero("end", zTxt(i), xyFig(), baseC), `${fmt(s.millDia, 1)} mm end mill: ${xyHow()}, touch the top and set <b>${zTxt(i)}</b>. Run the clear file.`],
            ])}`) : ""}
         ${tick(`r${i}:v`, `${vNo} · V-carve`,
           `${s.vAngle}° V-bit: cuts the pocket walls, <b>${fmt(D)} mm deep</b> from the current top: Z <b>${fmt(-(i * sr + D))}</b> from the original top.${s.surfComp ? ` Cut ${fmt((n - i) * sr * Math.tan((s.vAngle / 2) * Math.PI / 180), 2)} mm wider per side for the ${fmt((n - i) * sr, 2)} mm still to be surfaced off: the drawn size comes back after the last surfacing.` : ""}`,
-          `<p class="tfiles"><button class="btn small" data-nc="pocket:${i}:v">↓ V-carve (${s.vAngle}° V-bit)</button>
+          `<p class="tfiles">${oneFile() && s.millOn ? `<span class="hint">In the pocket file above: after the clear it changes to the V-bit (T${toolChange()!.t.v || "?"}).</span>` : `<button class="btn small" data-nc="pocket:${i}:${oneFile() ? "all" : "v"}">↓ V-carve (${s.vAngle}° V-bit)</button>`}
              <button class="btn small ghost" data-dl="pocket:${i}">SVG</button></p>${howto(`r${i}:v`, [
              [figZero("v", zTxt(i), s.millOn ? null : xyFig(), baseC), `${s.vAngle}° V-bit: ${s.millOn ? "keep X/Y, " : `${xyHow()}, `}touch the top and set <b>${zTxt(i)}</b>. Run the V-carve file.`],
              [figThumb(r.pocket, work!.wMm, work!.hMm, baseC, "#3b3027"), "The pocket, seen from above."],
@@ -1345,8 +1365,10 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement, onFil
   const fb = BOLTS[f.bolt];
   if (f.tool > fb.clear - 0.3) { toast(`A ${fmt(f.tool)} mm cutter can't cut the ${fmt(fb.clear)} mm bolt holes. Use a smaller end mill (Cutter for the kit).`); return; }
   const [maxW, maxH] = kitArea();
+  const missK = onFiles ? null : missingTool(["kit"]);
+  if (missK) { toast(missK); return; }
   const fileBase = id === "set" ? "set" : `${id === "cam" || id === "lever" ? id + "-clamp" : id}-x${count}`;
-  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0]);
+  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0, onFiles ? 0 : toolChange()]);
   let files = gcodeCache.get(key);
   if (!files) {
     const name = id === "set" ? "the whole set" : partDefs(f, f.tool / 2)[id].name;
@@ -1355,7 +1377,7 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement, onFil
       loops: [], stockW: 0, stockH: 0, v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill: null,
       surf: { dia: s.surfDia, stepover: 0.4, stepdown: 1, feed: s.surfFeed, plunge: s.millPlunge },
       rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
-      prefix: "kundekar-kit-", wood: "", title: `workholding kit - ${name}${count > 1 ? ` x ${count}` : ""}`, zeroNote: "",
+      prefix: "kundekar-kit-", wood: "", title: `workholding kit - ${name}${count > 1 ? ` x ${count}` : ""}`, zeroNote: "", tools: onFiles ? undefined : toolChange(),
     });
     if (!res) return;
     if (res.error || !res.files?.length) { toast("G-code failed: " + (res.error ?? "no output")); return; }
@@ -1433,7 +1455,7 @@ function stopIfBusy(btn: HTMLElement | null): boolean {
   return true;
 }
 
-async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (file: GcodeFile) => void) {
+async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (file: GcodeFile) => void, forSim = false) {
   const plan = roundPlan();
   if (!plan || !work) return;
   const [op, ri, part, wj] = spec.split(":") as ["pocket" | "plug" | "surface", string, "clear" | "v" | "surface", string?];
@@ -1476,7 +1498,13 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
       mill: { dia: s.millDia, stepover: s.millStepover / 100, stepdown: s.millStepdown, feed: s.millFeed, plunge: s.millPlunge },
     } : undefined,
     workOffset: s.zeroMode && !plug ? machineZero() : undefined,
+    tools: forSim ? undefined : toolChange(), // the 3D run plays the tools one by one
   };
+  if (!forSim) {
+    const need: (keyof ToolChange["t"])[] = op === "surface" ? ["surf"] : s.millOn ? ["mill", "v"] : ["v"];
+    const miss = missingTool(need);
+    if (miss) { toast(miss); return; }
+  }
   if (op === "surface" && surfFromPlug(i)) {
     // Z0 on the plug board's top: everything shifts down by its height, and goes SURF_SEAT deeper in case it sits high
     const top = plugTopZ(i);
@@ -1485,7 +1513,7 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     if (req.fixtureTop !== undefined) req.fixtureTop -= top;
     req.zeroNote = `Stock: the base with the plug board glued in, back in the corner stop. ${xyNote} Z0 = the TOP OF THE PLUG BOARD (the thickest, if several): it stands about ${fmt(top + i * sr, 2)} mm above the base; the file goes ${fmt(-req.zEnd, 2)} mm down, ${fmt(SURF_SEAT, 1)} mm more than planned in case the plug sits high.`;
   }
-  const key = JSON.stringify([roundCache?.of === result ? jobId : -1, op, i, wj ?? "", s, woods.map((w) => [w.uid, w.thickness]), P.name, req.fixtureTop, op === "surface" ? [plugTopZ(i), surfFromPlug(i)] : 0]);
+  const key = JSON.stringify([roundCache?.of === result ? jobId : -1, op, i, wj ?? "", s, woods.map((w) => [w.uid, w.thickness]), P.name, req.fixtureTop, op === "surface" ? [plugTopZ(i), surfFromPlug(i)] : 0, req.tools ?? 0]);
   let files = gcodeCache.get(key);
   if (!files) {
     const res = await generateWith(btn, req);
@@ -1494,7 +1522,8 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     files = res.files;
     gcodeCache.set(key, files);
   }
-  const want = part === "clear" ? files.find((f) => f.name.includes("-clear-"))
+  const want = req.tools ? files[0]
+    : part === "clear" ? files.find((f) => f.name.includes("-clear-"))
     : part === "v" ? files.find((f) => /-V\d+\./.test(f.name))
     : (part as string) === "trim" ? files.find((f) => f.name.includes("-trim-"))
     : (part as string) === "cutout" ? files.find((f) => f.name.includes("-cutout-"))
@@ -1517,6 +1546,24 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
 
 /** Surfacing from a Z0 on the plug board: this much deeper than planned, in case the plug sits a little high. */
 const SURF_SEAT = 0.2;
+
+/** Tool changes for the files, or undefined for one file per tool. Manual changes fall back to T1, T2, T3, T4. */
+function toolChange(): ToolChange | undefined {
+  const s = P.settings;
+  if (!s.toolChange) return undefined;
+  const or = (t: number, d: number) => (t > 0 ? t : s.toolChange === 2 ? 0 : d);
+  return { mode: s.toolChange === 2 ? 2 : 1, len: (s.toolLen === 1 ? 1 : s.toolLen === 2 ? 2 : 0), t: { mill: or(s.tMill, 1), v: or(s.tV, 2), surf: or(s.tSurf, 3), kit: or(s.tKit || s.tMill, 4) } };
+}
+/** With an automatic changer every tool a file uses needs its number; says which one is missing. */
+function missingTool(kinds: (keyof ToolChange["t"])[]): string | null {
+  const tc = toolChange();
+  if (!tc || tc.mode !== 2) return null;
+  const names = { mill: "end mill", v: "V-bit", surf: "surfacing bit", kit: "kit end mill" };
+  const miss = kinds.filter((k) => !tc.t[k]).map((k) => names[k]);
+  return miss.length ? `Automatic tool changer: enter the tool number of the ${miss.join(" and ")} in step 3, Machine & bits, Tool changes.` : null;
+}
+/** A step's files come as one file (tool changes between them). */
+const oneFile = () => !!P.settings.toolChange;
 /** Plugs are cut out of their boards (a band round them lowered, then cut through), which needs the end mill. */
 const cutsOut = () => !!P.settings.plugCut && !!P.settings.millOn;
 /**
@@ -1792,7 +1839,7 @@ async function loadSim(btn: HTMLButtonElement) {
     } else {
       run(file.text, { step: stepIx("Surface"), p0: 0, origin: [0, 0, T + (surfFromPlug(i) ? plugTopZ(i) : 0)], bit: "surf", dia: s.surfDia, vAngle: s.vAngle, zTop: 1e6 });
     }
-  });
+  }, true);
 }
 
 function updateS3Bar() {
@@ -2687,6 +2734,10 @@ function bindPanel() {
     if (s3go !== undefined) { if (s3go) showS3Step(s3go); return; }
     const pc = t.closest<HTMLElement>("[data-plugcut]")?.dataset.plugcut;
     if (pc !== undefined) { P.settings.plugCut = Number(pc); touch(false); renderPanel(); return; }
+    const tcb = t.closest<HTMLElement>("[data-toolchange]")?.dataset.toolchange;
+    if (tcb !== undefined) { P.settings.toolChange = Number(tcb); touch(false); renderPanel(); return; }
+    const tlb = t.closest<HTMLElement>("[data-toollen]")?.dataset.toollen;
+    if (tlb !== undefined) { P.settings.toolLen = Number(tlb); touch(false); renderPanel(); return; }
     const sz = t.closest<HTMLElement>("[data-surfzero]")?.dataset.surfzero;
     if (sz !== undefined) { P.settings.surfZero = Number(sz); touch(false); renderPanel(); return; }
     const rot = t.closest<HTMLElement>("[data-rot]")?.dataset.rot;
@@ -2930,7 +2981,7 @@ function sizeChanged(rerender: boolean) {
 }
 
 /** Settings that only go into the G-code files: changing them doesn't redo the image work. */
-const NO_REPROCESS = new Set<string>([...FEED_KEYS, "vDia", "vTip", "vFlutes", "vShank", "millFlutes", "millLen", "millShank", "surfFlutes", "surfShank", "feedPreset", "rpm", "vStep", "surfDia"]);
+const NO_REPROCESS = new Set<string>([...FEED_KEYS, "vDia", "vTip", "vFlutes", "vShank", "millFlutes", "millLen", "millShank", "surfFlutes", "surfShank", "feedPreset", "rpm", "vStep", "surfDia", "toolChange", "toolLen", "tMill", "tV", "tSurf", "tKit", "plugBand"]);
 
 /** Set the feeds and depths per pass from the bits, at a preset; the fields on the page follow. */
 function applyFeedPreset(k: number, save = true) {
@@ -2960,7 +3011,7 @@ function setSetting(key: NumericSetting, v: number) {
     vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
-    imgRot: [-180, 180], surfZero: [0, 1], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
+    imgRot: [-180, 180], surfZero: [0, 1], toolChange: [0, 2], toolLen: [0, 2], tMill: [0, 999], tV: [0, 999], tSurf: [0, 999], tKit: [0, 999], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };

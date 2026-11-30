@@ -53,6 +53,12 @@ export interface MachineSettings {
   surfStepover: number; // % of diameter
   feedPreset: number;
   surfZero: number;
+  toolChange: number; // 0 = one file per tool, 1 = manual change at M6, 2 = automatic tool changer
+  toolLen: number; // after a change: 0 = the controller's M6 macro measures the tool, 1 = G43 H# offsets, 2 = stop (M0) to touch off Z
+  tMill: number; // tool numbers (0 = not set)
+  tV: number;
+  tSurf: number;
+  tKit: number;
   plugCut: number; // 1 = lower only a band round the plug and cut it out of its board; 0 = lower the whole board
   plugBand: number; // that band, mm // surfacing Z0: 0 = the bare base beside the plug, 1 = the top of the glued plug board // 0 careful, 1 standard, 2 aggressive: feeds and depths per pass follow the bits; -1 = typed by hand
   safeZ: number;
@@ -133,6 +139,12 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   surfStepover: 40,
   feedPreset: -1,
   surfZero: 0,
+  toolChange: 0,
+  toolLen: 0,
+  tMill: 0,
+  tV: 0,
+  tSurf: 0,
+  tKit: 0,
   plugCut: 1,
   plugBand: 3, // projects keep the feeds they had until a preset is chosen
   safeZ: 5,
@@ -273,6 +285,10 @@ export function derive(s: MachineSettings, base: Wood, tones: Wood[]): Derived {
   if (s.millOn && s.millLen < s.pocketDepth) warnings.push(`The end mill cuts only ${fmt(s.millLen)} mm deep, less than the ${fmt(s.pocketDepth)} mm pocket.`);
   if (s.millOn && s.millStepdown > s.millLen) warnings.push(`Depth per pass (${fmt(s.millStepdown)} mm) is more than the end mill's cutting length (${fmt(s.millLen)} mm).`);
   if (s.millOn && s.millShank < s.millDia - 0.01) warnings.push(`The end mill's shank (${fmt(s.millShank)} mm) is thinner than its cutter (${fmt(s.millDia)} mm): check the numbers, the shank holds it.`);
+  if (s.toolChange === 2) {
+    const miss = [s.millOn && !s.tMill ? "end mill" : "", !s.tV ? "V-bit" : "", !s.tSurf ? "surfacing bit" : ""].filter(Boolean);
+    if (miss.length) warnings.push(`Automatic tool changer: enter the tool number of the ${miss.join(", ")} (Tool changes). Files can't be made without them.`);
+  }
   const left = base.thickness - surfTotal - s.pocketDepth;
   if (left < 4) {
     warnings.push(`Only ${fmt(left)} mm of ${base.name} would remain under the pockets. Use a thicker base or shallower pockets.`);

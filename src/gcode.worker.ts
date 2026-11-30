@@ -42,6 +42,14 @@ export interface GcodeRequest {
   trim?: { x0: number; y0: number; x1: number; y1: number; thick: number; mill: MillParams & { feed: number; plunge: number } }; // plug: cut the board down to what lands on the base
   stopEdges?: boolean; // plug board in a low corner stop: along its left and bottom edges stay above the stop
   workOffset?: { x: number; y: number };
+  tools?: ToolChange; // one file with tool changes instead of one file per tool
+}
+
+/** Tool changes in the files: manual (M6 pauses) or an automatic changer; how the new tool's length is found. */
+export interface ToolChange {
+  mode: 1 | 2; // 1 = manual change at M6, 2 = automatic tool changer
+  len: 0 | 1 | 2; // 0 = the controller's M6 macro measures it, 1 = G43 H# from the tool table, 2 = stop (M0) to touch off Z by hand
+  t: { mill: number; v: number; surf: number; kit: number };
 }
 
 export interface GcodeResponse { id: number; files?: GcodeFile[]; error?: string }
@@ -159,8 +167,46 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       q.zeroNote += " The cutter's edge passes 0.5 mm past the board's edges, not further: bolts and clamps beyond stay clear. Sand the corner tips flush.";
       add(`5-surface-${mm(q.surf.dia)}mm`, `${mm(q.surf.dia)} mm surfacing bit`, cuts, q.surf.feed, q.surf.plunge, q.zStart + 1, () => q.surf.dia / 2 - 0.55); // the deliberate 0.5 mm overhang is not a collision
     }
-    (self as unknown as Worker).postMessage({ id: q.id, files } satisfies GcodeResponse);
+    (self as unknown as Worker).postMessage({ id: q.id, files: q.tools ? withToolChanges(files, q) : files } satisfies GcodeResponse);
   } catch (err) {
     (self as unknown as Worker).postMessage({ id: q.id, error: String(err) } satisfies GcodeResponse);
   }
 };
+
+/**
+ * Tool changes: every file starts by loading its tool (T# M6), and a step's files (pocket: clear then
+ * V-carve; plug: clear, V-carve, cut-out) become one file with a change between them.
+ */
+function withToolChanges(files: GcodeFile[], q: GcodeRequest): GcodeFile[] {
+  const tc = q.tools!;
+  const kindOf = (name: string): keyof ToolChange["t"] => (q.op === "fixture" ? "kit" : /-V\d+\./.test(name) ? "v" : /surface/.test(name) ? "surf" : "mill");
+  const split = (f: GcodeFile) => {
+    const L = f.text.split("\n"), m3 = L.findIndex((l) => /^M3 /.test(l)), m5 = L.lastIndexOf("M5");
+    const tool = (L.find((l) => l.startsWith("(Tool: ")) ?? "(Tool: ?)").slice(7, -1);
+    return { head: L.slice(0, m3), body: L.slice(m3 + 1, m5 > m3 ? m5 : L.length), tool, kind: kindOf(f.name) };
+  };
+  const change = (kind: keyof ToolChange["t"], tool: string, first: boolean) => {
+    const T = tc.t[kind], L: string[] = [];
+    if (!first) L.push(`G0 Z${q.safeZ}`, "M5");
+    L.push(`(TOOL ${first ? "" : "CHANGE "}T${T}: ${tool})`, `T${T} M6`);
+    if (tc.len === 1) L.push(`G43 H${T}`);
+    if (tc.len === 2) L.push(`(Touch off Z with the new tool on the same surface as before and set the same Z, then resume.)`, "M0");
+    L.push(`M3 S${Math.round(q.rpm)}`, `G0 Z${q.safeZ}`);
+    return L;
+  };
+  const tail = [`G0 Z${q.safeZ}`, "M5", "M30", ""];
+  const one = (parts: ReturnType<typeof split>[], name: string, seconds: number, hit?: number, strip?: number): GcodeFile => {
+    const head = parts[0].head.filter((l) => !l.startsWith("(Tool: ") && !l.startsWith("(Estimated time"));
+    head.splice(1, 0, `(Estimated time about ${Math.max(1, Math.round(seconds / 60))} min, tool changes not counted)`,
+      `(Tools: ${parts.map((p) => `T${tc.t[p.kind]} ${p.tool}`).join(", ")})`,
+      tc.mode === 2 ? "(Automatic tool changer: check the tool numbers match your rack.)" : "(Change the tool by hand at each M6.)");
+    const L = [...head];
+    parts.forEach((p, i) => L.push(...change(p.kind, p.tool, i === 0), ...p.body));
+    L.push(...tail);
+    return { name, text: L.join("\n"), seconds, hit, strip };
+  };
+  if (q.op === "fixture" || q.op === "surface" || files.length <= 1) return files.map((f) => one([split(f)], f.name, f.seconds, f.hit, f.strip));
+  const base = q.op === "pocket" ? "pocket" : `plug-${q.wood}`;
+  const hit = Math.max(0, ...files.map((f) => f.hit ?? 0)), strips = files.map((f) => f.strip).filter((v): v is number => v !== undefined);
+  return [one(files.map(split), `${q.prefix}${base}-all-tools.${ext(q.flavor)}`, files.reduce((a, f) => a + f.seconds, 0), hit || undefined, strips.length ? Math.min(...strips) : undefined)];
+}
