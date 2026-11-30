@@ -396,7 +396,17 @@ ul.setlist li:first-child { border-top: 0; }
 .panel .sec.collapsed > h3 { margin-bottom: 0; }
 .panel .sec > h3[role="button"]:hover { color: var(--ink); }
 /* 3D workshop view */
-.s3 { position: absolute; inset: 0; display: grid; grid-template-rows: 1fr auto auto; }
+.s3 { position: absolute; inset: 0; display: grid; grid-template-rows: 1fr auto auto auto; }
+.s3-sim:empty { display: none; }
+.s3-sim { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 7px 12px; background: #1c1611; border-top: 1px solid #3a2f25; color: #e9dfcd; font-size: 12.5px; }
+.s3-sim .s3-simlabel { font: 600 11px var(--mono, monospace); letter-spacing: .08em; text-transform: uppercase; color: #b9a98f; }
+.s3-sim select { font: 500 12.5px var(--sans); background: #2c241c; color: #e9dfcd; border: 1px solid #5a4b3c; border-radius: 6px; padding: 4px 8px; }
+.s3-sim .btn.primary { background: var(--turq); border-color: var(--turq); color: #fff; }
+.s3-sim .btn:not(.primary) { color: #e9dfcd; border-color: #5a4b3c; background: transparent; }
+.s3-sim .seg button { color: #e9dfcd; border-color: #5a4b3c; }
+.s3-sim .seg button[aria-pressed="true"] { background: #e9dfcd; color: #231c15; }
+.s3-sim input[type="range"] { flex: 1 1 140px; min-width: 120px; accent-color: var(--turq); }
+.s3-sim .s3-simtime { font-variant-numeric: tabular-nums; white-space: nowrap; color: #b9a98f; }
 .s3-view { position: relative; min-height: 0; }
 .s3-view canvas { display: block; width: 100% !important; height: 100% !important; outline: none; }
 .s3-load { position: absolute; inset: 0; display: grid; place-items: center; color: #e9dfcd; margin: 0; }

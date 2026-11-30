@@ -21,7 +21,7 @@ import type { NestRequest, NestResponse } from "./nest.worker";
 import type { GcodeFile, GcodeRequest, GcodeResponse } from "./gcode.worker";
 import type { JobRequest, JobResponse } from "./worker";
 import type { Tone } from "./core/simplify";
-import type { Part3D, StepInfo, Story, Viewer } from "./scene3d";
+import type { Part3D, SimSpec, StepInfo, Story, Viewer } from "./scene3d";
 import { ARM, BOLTS, boltLength, camDims, cbDepth, pocket, clampReach, packKit, PART_NAMES, partDefs, placer, SIZES, sizeLabel, sizeOf, type FixtureSettings, type KitEntry, type KitItem, type PartId, type Sheet } from "./core/fixtures";
 import { cbOutlines, figStopHeight, figTape, figKit, figSection, figSetup, figSheets, figThumb, figZero, outlines, setupLayout } from "./figures";
 
@@ -1245,7 +1245,7 @@ function downloadFixtureSvg(id: PartId) {
 `], { type: "image/svg+xml" }), `kundekar-kit-${id === "cam" || id === "lever" ? id + "-clamp" : id}.svg`);
 }
 
-async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement) {
+async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement, onFiles?: (files: GcodeFile[]) => void) {
   const f = fxSettings(), s = P.settings;
   const items = id === "set" ? kitItems(f) : [{ id, count: 1, s: f }];
   const count = items.reduce((a, it) => a + it.count, 0);
@@ -1271,6 +1271,7 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement) {
     files = res.files;
     gcodeCache.set(key, files);
   }
+  if (onFiles) { onFiles(files); return; }
   for (const file of files) download(new Blob([file.text], { type: "text/plain" }), file.name);
   const mins = Math.max(1, Math.round(files.reduce((a, x) => a + x.seconds, 0) / 60));
   toast(`${files.length > 1 ? `${files.length} files` : files[0].name}: about ${mins} min. Simulate before running.`);
@@ -1341,7 +1342,7 @@ function stopIfBusy(btn: HTMLElement | null): boolean {
   return true;
 }
 
-async function downloadGcode(spec: string, btn: HTMLButtonElement) {
+async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (file: GcodeFile) => void) {
   const plan = roundPlan();
   if (!plan || !work) return;
   const [op, ri, part, wj] = spec.split(":") as ["pocket" | "plug" | "surface", string, "clear" | "v" | "surface", string?];
@@ -1401,6 +1402,7 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement) {
     toast(part === "clear" ? "No floor here is wide enough for the end mill: only the V-carve file is needed." : "Nothing to cut in this file.");
     return;
   }
+  if (onFile) { onFile(want); return; }
   download(new Blob([want.text], { type: "text/plain" }), want.name);
   if (want.strip !== undefined && want.strip < S + 0.2) {
     toast(`⚠ ${want.name}: along the corner stop the cutter can only go ${fmt(want.strip, 1)} mm down, but that strip must clear the base by more than ${fmt(S, 1)} mm when the plug is glued. Use a lower corner stop (${fmt(lowStop(woods[plug!.wood].thickness))} mm), or tape the board anywhere without one.`);
@@ -1552,7 +1554,7 @@ async function render3d() {
     viewer?.dispose(); viewer = null; storyKey = "";
     scroll.innerHTML = `<div class="s3"><div class="s3-view"><p class="s3-load busy">Loading the 3D view</p></div>
       <div class="s3-bar"><button class="btn small primary" data-s3="play">▶ Play</button><ol class="s3-steps"></ol><span class="s3-mode"></span></div>
-      <p class="s3-cap"></p></div>`;
+      <p class="s3-cap"></p><div class="s3-sim"></div></div>`;
   }
   scene3d ??= await import("./scene3d");
   if (view !== "3d" || !$(".s3-view")) return;
@@ -1560,6 +1562,7 @@ async function render3d() {
     $(".s3-load")?.remove();
     viewer = scene3d.createViewer($(".s3-view")!);
     viewer.onChange(updateS3Bar);
+    viewer.onSim(updateSimBar);
   }
   const { story, key } = buildStory();
   if (key !== storyKey) { storyKey = key; s3Steps = viewer.show(story); }
@@ -1568,8 +1571,105 @@ async function render3d() {
   if (foot) foot.innerHTML = `<span>3D: drag to turn, right-drag to move, wheel to zoom</span><span>${P.step === "rounds" ? `Round ${selRound + 1}` : story.kind === "kit" ? "Cutting the kit" : "Setting up the base board"}</span>`;
 }
 
+// ---- running a G-code file in the 3D view
+
+let simSel = "";
+let simSpeedSel = 10;
+const SIM_SPEEDS = [1, 5, 20, 100, 500];
+const clock = (sec: number) => { const t = Math.round(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60; return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(s).padStart(2, "0")}`; };
+
+/** The files the current 3D scene can run. */
+function simOptions(): { value: string; label: string }[] {
+  if (P.step === "fixing") {
+    const f = fxSettings();
+    if (fix3d !== "kit" || !kitItems(f).length) return [];
+    const n = kitSheets(f).sheets.length, k = Math.min(s3sheet, n - 1);
+    return [{ value: `kit:${k}`, label: n > 1 ? `Kit, sheet ${k + 1}` : "Kit sheet" }];
+  }
+  const plan = roundPlan();
+  if (P.step !== "rounds" || !plan || !work || !plan.shapes[selRound]) return [];
+  const i = selRound, r = plan.shapes[i], s = P.settings, woods = allWoods(), p = r.plugs[0];
+  const o: { value: string; label: string }[] = [];
+  if (s.millOn) o.push({ value: `pocket:${i}:clear`, label: "Pocket · clear (end mill)" });
+  o.push({ value: `pocket:${i}:v`, label: `Pocket · V-carve (${s.vAngle}°)` });
+  if (p) {
+    const w = woods[p.wood].name;
+    if (s.millOn) o.push({ value: `plug:${i}:clear:${p.wood}`, label: `${w} plug · clear` });
+    o.push({ value: `plug:${i}:v:${p.wood}`, label: `${w} plug · V-carve` });
+    if (plugKeep(p, work.wMm, work.hMm).trim) o.push({ value: `plug:${i}:trim:${p.wood}`, label: `${w} plug · trim` });
+  }
+  o.push({ value: `surface:${i}:surface`, label: "Surfacing" });
+  return o;
+}
+
+function renderSimBar() {
+  const el = $(".s3-sim");
+  if (!el || !viewer) return;
+  const opts = simOptions();
+  if (!opts.length) { el.innerHTML = ""; return; }
+  if (!opts.some((o) => o.value === simSel)) simSel = opts[0].value;
+  const info = viewer.simInfo();
+  el.innerHTML = `<span class="s3-simlabel">G-code</span>
+    <select data-simsel aria-label="File to run">${opts.map((o) => `<option value="${o.value}" ${o.value === simSel ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>
+    <button class="btn small primary" data-sim="run">${info ? (info.playing ? "❚❚ Pause" : "▶ Play") : "▶ Run the whole file"}</button>
+    <button class="btn small" data-sim="stop" ${info ? "" : "disabled"}>■ Stop</button>
+    <span class="seg" role="group" aria-label="Speed">${SIM_SPEEDS.map((k) => `<button data-simspeed="${k}" aria-pressed="${simSpeedSel === k}">${k}×</button>`).join("")}</span>
+    <input type="range" min="0" max="1000" step="1" value="0" data-simseek aria-label="Position in the file" ${info ? "" : "disabled"}>
+    <span class="s3-simtime"></span>`;
+  updateSimBar();
+}
+/** Light update while a file runs: position, time, play label. */
+function updateSimBar() {
+  const info = viewer?.simInfo();
+  const seek = $<HTMLInputElement>("[data-simseek]"), time = $(".s3-simtime"), run = $<HTMLButtonElement>('[data-sim="run"]');
+  if (!seek || !time || !run) return;
+  if (run.dataset.busy) return;
+  if (!info) { if (!seek.disabled) renderSimBar(); return; }
+  if (seek.disabled) { renderSimBar(); return; }
+  if (document.activeElement !== seek) seek.value = String(info.total ? Math.round((info.t / info.total) * 1000) : 0);
+  time.textContent = `${clock(info.t)} / ${clock(info.total)} at ${info.speed}× · ${info.moves.toLocaleString()} moves`;
+  run.textContent = info.playing ? "❚❚ Pause" : "▶ Play";
+}
+
+/** Make (or reuse) the chosen file and run it over the scene, from the state its step starts in. */
+async function loadSim(btn: HTMLButtonElement) {
+  if (!viewer) return;
+  const v = simSel, s = P.settings, tan = Math.tan(((s.vAngle / 2) * Math.PI) / 180);
+  const stepIx = (title: string) => Math.max(0, s3Steps.findIndex((st) => st.title === title));
+  const run = (text: string, spec: Omit<SimSpec, "text">) => { viewer?.sim({ ...spec, text }); viewer?.simSpeed(simSpeedSel); viewer?.simPlay(); };
+  if (v.startsWith("kit:")) {
+    const k = Number(v.split(":")[1]);
+    await downloadFixture("set", btn, (files) => {
+      const { story } = buildStory();
+      if (story.kind !== "kit") return;
+      const sh = story.sheet, file = files[Math.min(k, files.length - 1)];
+      run(file.text, { step: stepIx("Cut"), p0: 0, origin: [sh.x, sh.y, sh.t], bit: "end", dia: fxSettings().tool, vAngle: s.vAngle, zTop: 0,
+        paint: { x0: sh.x, y0: sh.y, w: sh.w, h: sh.h, y: sh.t + 0.1, thick: sh.t } });
+    });
+    return;
+  }
+  const [op, ri, part] = v.split(":"), i = Number(ri), T = P.base.thickness, sr = s.surfacePerRound, D = s.pocketDepth;
+  await downloadGcode(v, btn, (file) => {
+    const { story } = buildStory();
+    if (story.kind !== "round" || !work) return;
+    if (op === "pocket") {
+      run(file.text, { step: stepIx(part === "clear" ? "Clear" : "V-carve"), p0: 0, origin: [0, 0, T], bit: part === "clear" ? "end" : "v",
+        dia: part === "clear" ? s.millDia : 2 * D * tan, vAngle: s.vAngle, zTop: -i * sr,
+        paint: { x0: 0, y0: 0, w: work.wMm, h: work.hMm, y: T - i * sr + 0.1, thick: D } });
+    } else if (op === "plug" && story.plug) {
+      const pl = story.plug;
+      run(file.text, { step: stepIx("Plug"), p0: 0.26, origin: [0, 0, pl.board.t], bit: part === "v" ? "v" : "end",
+        dia: part === "v" ? 2 * pl.depth * tan : s.millDia, vAngle: s.vAngle, zTop: 0,
+        paint: { x0: 0, y0: 0, w: pl.board.w, h: pl.board.h, y: pl.board.t + 0.1, thick: part === "trim" ? pl.board.t : pl.depth } });
+    } else {
+      run(file.text, { step: stepIx("Surface"), p0: 0, origin: [0, 0, T], bit: "surf", dia: s.surfDia, vAngle: s.vAngle, zTop: 1e6 });
+    }
+  });
+}
+
 function updateS3Bar() {
   if (!viewer) return;
+  renderSimBar();
   const k = viewer.step();
   const ol = $(".s3-steps");
   if (ol) ol.innerHTML = s3Steps.map((st, j) => `<li><button data-s3="${j}" aria-current="${j === k}">${j + 1} · ${esc(st.title)}</button></li>`).join("");
@@ -2282,6 +2382,18 @@ function bindShell() {
     if (v) { view = v; renderStage(); }
     const s3m = t.closest<HTMLElement>("[data-s3mode]")?.dataset.s3mode as "base" | "thin" | "kit" | undefined;
     if (s3m) { fix3d = s3m; render3d(); return; }
+    const simb = t.closest<HTMLButtonElement>("[data-sim]");
+    if (simb && viewer) {
+      if (stopIfBusy(simb)) return;
+      const info = viewer.simInfo();
+      if (simb.dataset.sim === "stop") viewer.sim(null);
+      else if (!info) loadSim(simb);
+      else if (info.playing) viewer.simPause();
+      else viewer.simPlay();
+      return;
+    }
+    const sps = t.closest<HTMLElement>("[data-simspeed]")?.dataset.simspeed;
+    if (sps) { simSpeedSel = Number(sps); viewer?.simSpeed(simSpeedSel); $$("[data-simspeed]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.simspeed === sps))); return; }
     const s3s = t.closest<HTMLElement>("[data-s3sheet]")?.dataset.s3sheet;
     if (s3s !== undefined) { s3sheet = Number(s3s); render3d(); return; }
     const s3 = t.closest<HTMLElement>("[data-s3]")?.dataset.s3;
@@ -2731,3 +2843,13 @@ const app = document.getElementById("app")!;
   await loadProject(p ?? newProject());
   if (!p) await save().catch(() => {});
 })();
+
+// the G-code run bar in the 3D view: file choice and position
+document.addEventListener("change", (e) => {
+  const sel = (e.target as HTMLElement).closest<HTMLSelectElement>("[data-simsel]");
+  if (sel) { simSel = sel.value; if (viewer?.simInfo()) viewer.sim(null); else renderSimBar(); }
+});
+document.addEventListener("input", (e) => {
+  const r = (e.target as HTMLElement).closest<HTMLInputElement>("[data-simseek]");
+  if (r && viewer) { viewer.simSeek(Number(r.value) / 1000); updateSimBar(); }
+});

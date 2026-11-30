@@ -133,6 +133,49 @@ export interface Viewer {
   step(): number;
   onChange(fn: () => void): void;
   dispose(): void;
+  /** Run a G-code file over the scene (null leaves the run and goes back to the steps). */
+  sim(spec: SimSpec | null): void;
+  simPlay(): void;
+  simPause(): void;
+  simSeek(frac: number): void;
+  simSpeed(k: number): void;
+  simInfo(): SimInfo | null;
+  onSim(fn: () => void): void;
+}
+
+/** A G-code file to run in the scene. G-code X Y are plan coordinates from origin, Z is height above origin[2]. */
+export interface SimSpec {
+  text: string;
+  step: number; p0: number; // the scene as this step shows it at p0
+  origin: [number, number, number]; // plan x, plan y and world height of X0 Y0 Z0
+  bit: "end" | "v" | "surf"; dia: number; vAngle: number;
+  zTop: number; // the stock's top in the file's Z
+  paint?: { x0: number; y0: number; w: number; h: number; y: number; thick: number }; // where cuts show: a plan rectangle at height y; thick = depth drawn darkest
+}
+export interface SimInfo { t: number; total: number; playing: boolean; speed: number; moves: number }
+
+/** G0/G1 moves: points (x, y, z), per point the feed it was reached at (0 = rapid), cumulative seconds. */
+function parseGcode(text: string) {
+  const pts: number[] = [], feed: number[] = [];
+  let x = 0, y = 0, z = 0, f = 1000, mode = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\([^)]*\)/g, "").replace(/;.*/, "").toUpperCase();
+    if (!line.trim() || /G(10|92|28|30)\b/.test(line)) continue;
+    const g = line.match(/G0*([01])(?!\d)/);
+    if (g) mode = Number(g[1]);
+    let moved = false;
+    for (const m of line.matchAll(/([XYZF])\s*(-?\d*\.?\d+)/g)) {
+      const v = Number(m[2]);
+      if (m[1] === "X") { x = v; moved = true; } else if (m[1] === "Y") { y = v; moved = true; } else if (m[1] === "Z") { z = v; moved = true; } else f = v;
+    }
+    if (moved) { pts.push(x, y, z); feed.push(mode === 0 ? 0 : f); }
+  }
+  const n = pts.length / 3, cum = new Float64Array(n);
+  for (let i = 1; i < n; i++) {
+    const d = Math.hypot(pts[3 * i] - pts[3 * i - 3], pts[3 * i + 1] - pts[3 * i - 2], pts[3 * i + 2] - pts[3 * i - 1]);
+    cum[i] = cum[i - 1] + (d / (feed[i] || 3000)) * 60;
+  }
+  return { pts: Float32Array.from(pts), feed: Float32Array.from(feed), cum, n };
 }
 
 interface Step { title: string; caption: string; dur: number; run: (p: number) => void }
@@ -190,6 +233,12 @@ export function createViewer(host: HTMLElement): Viewer {
     raf = requestAnimationFrame(frame);
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
+    if (sim?.playing) {
+      const end = sim.path.cum[sim.path.n - 1] ?? 0;
+      simAt(sim.t + dt * sim.speed);
+      if (sim.t >= end) { sim.playing = false; simChanged(); }
+      else if (now - simNotified > 250) { simNotified = now; simChanged(); }
+    }
     if (running && steps[cur]) {
       t += dt / steps[cur].dur;
       if (t >= 1) {
@@ -317,6 +366,7 @@ export function createViewer(host: HTMLElement): Viewer {
     g.add(rot, nut, body);
     g.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
     g.userData.rot = rot;
+    g.userData.anim = true;
     return g;
   }
 
@@ -345,6 +395,7 @@ export function createViewer(host: HTMLElement): Viewer {
     }
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
     const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color }));
+    line.userData.anim = true;
     const at = (p: number) => {
       const target = p * len;
       let i = cum.findIndex((c) => c >= target);
@@ -389,6 +440,122 @@ export function createViewer(host: HTMLElement): Viewer {
   }
 
   const frameTable = (t: Table) => frameCamera(t.x0 + t.w / 2, -(t.y0 + t.h / 2), Math.max(t.w, t.h) * 1.0 + 80);
+
+  // ---- running a G-code file
+  let sim: null | {
+    spec: SimSpec; g: THREE.Group; tool: THREE.Group; line: THREE.Line;
+    path: ReturnType<typeof parseGcode>; t: number; speed: number; playing: boolean; idx: number; painted: number;
+    ctx: CanvasRenderingContext2D | null; tex: THREE.CanvasTexture | null; ppm: number;
+  } = null;
+  const simListeners: (() => void)[] = [];
+  let simNotified = 0, simK = 10;
+  const simChanged = () => simListeners.forEach((f) => f());
+
+  function simWorld(i: number, out: THREE.Vector3) {
+    const s = sim!, p = s.path.pts, o = s.spec.origin;
+    return out.set(o[0] + p[3 * i], o[2] + p[3 * i + 2], -(o[1] + p[3 * i + 1]));
+  }
+  function simClear() {
+    if (!sim) return;
+    world.remove(sim.g);
+    sim.g.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
+    sim.tex?.dispose();
+    sim = null;
+  }
+  /** Paint the moves after the last painted one up to idx: the cutter's swept width, darker the deeper. */
+  function simPaint(upto: number) {
+    const s = sim!;
+    if (!s.ctx || !s.spec.paint) { s.painted = upto; return; }
+    const c = s.ctx, pa = s.spec.paint, p = s.path.pts, k = s.ppm, sp = s.spec;
+    const tan = Math.tan(((sp.vAngle / 2) * Math.PI) / 180);
+    const light = [150, 110, 68], dark = [62, 44, 29], hole = [26, 20, 16];
+    let style = "", width = -1, open = false;
+    const flush = () => { if (open) { c.stroke(); open = false; } };
+    for (let i = Math.max(1, s.painted + 1); i <= upto; i++) {
+      if (s.path.feed[i] === 0) continue;
+      const z = Math.min(p[3 * i + 2], p[3 * i - 1]), d = sp.zTop - z;
+      if (d <= 0.02) continue;
+      const r = sp.bit === "v" ? Math.min(sp.dia / 2, d * tan) : sp.dia / 2;
+      const q = Math.min(1, d / pa.thick);
+      const col = q >= 0.98 ? hole : light.map((v, j) => Math.round(v + (dark[j] - v) * Math.round(q * 20) / 20));
+      const st = `rgb(${col.join(",")})`, w = Math.max(1, Math.round(2 * r * k * 2) / 2);
+      if (st !== style || w !== width) { flush(); c.strokeStyle = style = st; c.lineWidth = width = w; }
+      if (!open) { c.beginPath(); open = true; }
+      c.moveTo((p[3 * i - 3] - pa.x0 + sp.origin[0]) * k, (pa.y0 + pa.h - p[3 * i - 2] - sp.origin[1]) * k);
+      c.lineTo((p[3 * i] - pa.x0 + sp.origin[0]) * k, (pa.y0 + pa.h - p[3 * i + 1] - sp.origin[1]) * k);
+    }
+    flush();
+    s.painted = upto;
+    if (s.tex) s.tex.needsUpdate = true;
+  }
+  function simAt(t: number) {
+    const s = sim!, cum = s.path.cum, n = s.path.n;
+    s.t = Math.max(0, Math.min(cum[n - 1] ?? 0, t));
+    let lo = 0, hi = n - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (cum[m] <= s.t) lo = m; else hi = m - 1; }
+    if (lo < s.painted) { // backwards: start the picture over
+      if (s.ctx) s.ctx.clearRect(0, 0, s.ctx.canvas.width, s.ctx.canvas.height);
+      s.painted = 0;
+    }
+    simPaint(lo);
+    s.idx = lo;
+    s.line.geometry.setDrawRange(0, lo + 1);
+    const a = simWorld(lo, new THREE.Vector3()), b = lo + 1 < n ? simWorld(lo + 1, new THREE.Vector3()) : a.clone();
+    const span = lo + 1 < n ? cum[lo + 1] - cum[lo] : 1;
+    s.tool.position.lerpVectors(a, b, span > 0 ? (s.t - cum[lo]) / span : 0);
+    (s.tool.userData.rot as THREE.Group).rotation.y = s.t * 40;
+  }
+  function simLoad(spec: SimSpec) {
+    simClear();
+    running = false; auto = false;
+    cur = Math.max(0, Math.min(steps.length - 1, spec.step)); t = spec.p0;
+    apply(cur, spec.p0);
+    world.traverse((o) => { if (o.userData.anim) o.visible = false; });
+    const path = parseGcode(spec.text);
+    const g = new THREE.Group();
+    // the moves: feeds bright, rapids faint
+    const pos = new Float32Array(path.n * 3), col = new Float32Array(path.n * 3);
+    const cut = new THREE.Color("#e8d27a"), rap = new THREE.Color("#6f8fb0"), v = new THREE.Vector3();
+    const tmp = { spec, path } as unknown as typeof sim;
+    sim = tmp;
+    for (let i = 0; i < path.n; i++) {
+      simWorld(i, v); pos.set([v.x, v.y + 0.2, v.z], 3 * i);
+      const c = path.feed[i] ? cut : rap; col.set([c.r, c.g, c.b], 3 * i);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.75 }));
+    line.frustumCulled = false;
+    g.add(line);
+    const tool = spindle(spec.bit);
+    tool.userData.anim = false;
+    const rot = tool.userData.rot as THREE.Group, r0 = spec.bit === "surf" ? 11 : spec.bit === "v" ? 3.2 : 1.6;
+    if (spec.bit !== "v") rot.scale.set(spec.dia / 2 / r0, 1, spec.dia / 2 / r0);
+    g.add(tool);
+    let ctx: CanvasRenderingContext2D | null = null, tex: THREE.CanvasTexture | null = null, ppm = 1;
+    if (spec.paint) {
+      const pa = spec.paint;
+      ppm = Math.min(6, 2048 / Math.max(pa.w, pa.h, 1));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(2, Math.ceil(pa.w * ppm)); cv.height = Math.max(2, Math.ceil(pa.h * ppm));
+      ctx = cv.getContext("2d");
+      if (ctx) { ctx.globalCompositeOperation = "darken"; ctx.lineCap = ctx.lineJoin = "round"; }
+      tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(pa.w, pa.h).rotateX(-Math.PI / 2),
+        new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+      plane.position.set(pa.x0 + pa.w / 2, pa.y, -(pa.y0 + pa.h / 2));
+      plane.receiveShadow = true;
+      g.add(plane);
+    }
+    world.add(g);
+    sim = { spec, g, tool, line, path, t: 0, speed: simK, playing: false, idx: 0, painted: 0, ctx, tex, ppm };
+    simAt(0);
+    simChanged();
+    changed(); // the step bar shows which step the run starts from
+  }
 
   // ---- stories
 
@@ -530,15 +697,24 @@ export function createViewer(host: HTMLElement): Viewer {
     world.add(base);
     const pocketPlan = toPlan(s.pocket, b.h);
     const stride = simplifyStride(pocketPlan, 4000);
-    const pocketFill = flatShape(pocketPlan, "#2a211a", topNow + 0.05, stride);
-    const inlay = pl ? flatShape(pocketPlan, pl.board.color, topNow - s.surface + 0.06, stride) : null;
+    const pocketFill = flatShape(pocketPlan, "#2a211a", topNow + 0.12, stride);
+    const inlay = pl ? flatShape(pocketPlan, pl.board.color, topNow - s.surface + 0.15, stride) : null;
     base.add(pocketFill);
     if (inlay) base.add(inlay);
     // earlier rounds' inlays, already flush with today's top
+    const doneM: THREE.Mesh[] = [];
     for (const d of s.done) {
       const dp = toPlan(d.loops, b.h);
-      base.add(flatShape(dp, d.color, topNow + 0.03, simplifyStride(dp, 3000)));
+      const m = flatShape(dp, d.color, topNow + 0.15, simplifyStride(dp, 3000));
+      doneM.push(m); base.add(m);
     }
+    const baseBox = base.children[0] as THREE.Mesh;
+    /** Plane the base down by k of this round's surfacing: its top, and the inlays drawn on it, come down. */
+    const planeBase = (k: number) => {
+      const top = topNow - s.surface * k;
+      baseBox.scale.y = top / topNow; baseBox.position.y = top / 2;
+      doneM.forEach((m) => { m.position.y = top + 0.15; });
+    };
     const clearTrack = pathTrack(pocketPlan, topNow + 0.1, "#f1e9da");
     (pocketFill.material as THREE.MeshStandardMaterial).transparent = true;
     const vTrack = pathTrack(pocketPlan, topNow + 0.12, "#e8d27a");
@@ -575,7 +751,7 @@ export function createViewer(host: HTMLElement): Viewer {
     const park = (g: THREE.Object3D) => { g.visible = false; g.position.copy(away); };
 
     reset = () => {
-      base.visible = true; base.position.set(70, 60, -70);
+      base.visible = true; base.position.set(70, 60, -70); planeBase(0);
       pocketFill.visible = false; (pocketFill.material as THREE.MeshStandardMaterial).opacity = 1; if (inlay) inlay.visible = false;
       clearTrack.at(0); vTrack.at(0); clearTrack.line.visible = vTrack.line.visible = false;
       park(mill); park(vbit); park(surf);
@@ -668,6 +844,7 @@ export function createViewer(host: HTMLElement): Viewer {
           const k = Math.max(0.001, 1 - seg(p, 0.1, 0.9)), hb = pl.board.t - pl.depth;
           backing!.scale.y = k; backing!.position.y = hb - (hb * k) / 2;
         }
+        planeBase(seg(p, 0.1, 0.9));
         if (pl && p >= 0.9) { plugG.visible = false; pocketFill.visible = false; inlay!.visible = true; }
         surf.visible = p < 0.97;
         const rows = 6, q = seg(p, 0.05, 0.95), r = Math.min(rows - 1, Math.floor(q * rows)), f = q * rows - r;
@@ -702,6 +879,7 @@ export function createViewer(host: HTMLElement): Viewer {
     const plug = (l: number[], y0: number, h: number) => {
       const m = new THREE.Mesh(new THREE.ExtrudeGeometry(shapesOf([l]), { depth: h, bevelEnabled: false, curveSegments: 4 }).rotateX(-Math.PI / 2), sheetM);
       m.position.y = y0;
+      m.castShadow = m.receiveShadow = true;
       sheetG.add(m);
       plugs.push({ m, loop: l });
       return plugs.length - 1;
@@ -714,7 +892,7 @@ export function createViewer(host: HTMLElement): Viewer {
     }
     // one cut per loop, as the file does: pockets, then holes, then outlines; no lines jumping between them
     const loopLen = (l: number[]) => { let len = 0; for (let i = 0, n = l.length / 2, k = n - 1; i < n; k = i++) len += Math.hypot(l[2 * i] - l[2 * k], l[2 * i + 1] - l[2 * k + 1]); return len; };
-    const track = (l: number[], y: number, color: string, opens: number[]) => { const tr = pathTrack([l], y, color); sheetG.add(tr.line); return { tr, len: loopLen(l), opens }; };
+    const track = (l: number[], y: number, color: string, opens: number[]) => { const tr = pathTrack([l], y, color); sheetG.add(tr.line); return { tr, len: loopLen(l), opens, hole: opens.length > 0 }; };
     const cuts = [
       ...s.parts.flatMap((p) => p.cb.map((l) => track(l, sh.t + 0.15, "#2a211a", [pocketPlug.get(l)!]))),
       ...s.parts.flatMap((p) => p.loops.slice(1).map((l) => track(l, sh.t + 0.15, "#2a211a", [holePlug.get(l)!]))),
@@ -832,7 +1010,7 @@ export function createViewer(host: HTMLElement): Viewer {
           const f = Math.min(1, Math.max(0, (c * total - acc) / q.len));
           acc += q.len;
           q.tr.line.visible = f > 0;
-          if (f >= 1) q.opens.forEach((i) => { if (plugs[i]) plugs[i].m.visible = false; }); // cut: the pocket or hole opens
+          if (f >= 1) { q.opens.forEach((i) => { if (plugs[i]) plugs[i].m.visible = false; }); if (q.hole) q.tr.line.visible = false; } // cut: the pocket or hole opens, its line goes with it
           if (f <= 0) { q.tr.line.geometry.setDrawRange(0, 0); continue; }
           const at = q.tr.at(f);
           if (f < 1 || !pos) pos = at;
@@ -861,6 +1039,7 @@ export function createViewer(host: HTMLElement): Viewer {
 
   return {
     show(story) {
+      simClear();
       running = false; auto = false;
       scene.remove(world);
       world.traverse((o) => { const m = o as THREE.Mesh; m.geometry?.dispose?.(); });
@@ -873,15 +1052,23 @@ export function createViewer(host: HTMLElement): Viewer {
       return steps.map((s) => ({ title: s.title, caption: s.caption }));
     },
     goto(k, play) {
+      if (sim) { simClear(); simChanged(); }
       cur = Math.max(0, Math.min(steps.length - 1, k)); t = 0; swingBack = false;
       camera.position.copy(ovPos); controls.target.copy(ovTarget); // each chosen step starts from the overview
       apply(cur, 0); running = play; auto = false; changed();
     },
-    play() { if (t >= 1) { t = 0; } if (!running && cur >= steps.length - 1 && t >= 1) cur = 0; running = true; auto = true; changed(); },
+    play() { if (sim) { simClear(); simChanged(); } if (t >= 1) { t = 0; } if (!running && cur >= steps.length - 1 && t >= 1) cur = 0; running = true; auto = true; changed(); },
     pause() { running = false; changed(); },
     playing: () => running,
     step: () => cur,
     onChange(fn) { listeners.push(fn); },
-    dispose() { cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); renderer.dispose(); renderer.domElement.remove(); },
+    sim(spec) { if (spec) simLoad(spec); else if (sim) { simClear(); apply(cur, t); simChanged(); } },
+    simPlay() { if (!sim) return; if (sim.t >= (sim.path.cum[sim.path.n - 1] ?? 0)) simAt(0); sim.playing = true; simChanged(); },
+    simPause() { if (sim) { sim.playing = false; simChanged(); } },
+    simSeek(frac) { if (sim) { simAt(frac * (sim.path.cum[sim.path.n - 1] ?? 0)); simChanged(); } },
+    simSpeed(k) { simK = k; if (sim) { sim.speed = k; simChanged(); } },
+    simInfo: () => (sim ? { t: sim.t, total: sim.path.cum[sim.path.n - 1] ?? 0, playing: sim.playing, speed: sim.speed, moves: sim.path.n } : null),
+    onSim(fn) { simListeners.push(fn); },
+    dispose() { simClear(); cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); renderer.dispose(); renderer.domElement.remove(); },
   };
 }
