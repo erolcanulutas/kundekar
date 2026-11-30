@@ -931,14 +931,27 @@ function renderRounds(): string {
           [figSection("press", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Flip the plug board face down and press it in until it seats on the walls."],
           [figSection("clamp", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Clamp evenly and leave it ${fmt(s.cureHours, 1)} h.`],
         ]))}
-        ${tick(`r${i}:surface`, "Surface flat",
-          `Down to Z <b>${fmt(-(i + 1) * sr)}</b> from the original top: removes the plug's excess and ${fmt(sr)} mm of the base. The board is then ${fmt(T - (i + 1) * sr)} mm thick.`,
+        ${(() => {
+          const covers = plugCovers(i), fromPlug = surfFromPlug(i), top = plugTopZ(i) + i * sr; // plug top above today's base top
+          const depth = top + sr + (fromPlug ? SURF_SEAT : 0);
+          return tick(`r${i}:surface`, "Surface flat",
+          `The file starts at the plug board's top, about ${fmt(top, 1)} mm above the base, and comes down in ${fmt(s.surfStepdown, 2)} mm passes: through the plug board's backing, then ${fmt(sr)} mm of the base${fromPlug ? ` (and ${fmt(SURF_SEAT, 1)} mm more, see below)` : ""}. The board is then ${fmt(T - (i + 1) * sr - (fromPlug ? SURF_SEAT : 0), 2)} mm thick.
+            <div style="margin:10px 0 0"><b style="display:block;margin-bottom:6px">Z0 for this file</b><span class="seg" role="group" aria-label="Z0 for surfacing" style="flex-wrap:wrap">
+              <button data-surfzero="0" aria-pressed="${!fromPlug}" ${covers ? "disabled" : ""}>Bare base beside the plug</button><button data-surfzero="1" aria-pressed="${fromPlug}">Top of the plug board</button></span>
+              <span class="hint" style="display:block;margin-top:6px">${covers
+                ? `The plug board covers the whole base, so there is no bare base to touch: Z0 goes on the plug board's top. How high it sits depends on how far the plug went in; the file goes ${fmt(SURF_SEAT, 1)} mm deeper than planned (${fmt(depth, 2)} mm in all) so the base is surely reached.`
+                : fromPlug
+                  ? `Touch the plug board's top. How high it sits depends on how far the plug went in, so the file goes ${fmt(SURF_SEAT, 1)} mm deeper than planned (${fmt(depth, 2)} mm in all). The base reference is exact; use this when the base is hard to reach.`
+                  : "Exact: the base's own top is the reference, wherever the plug ended up."}</span></div>
+            <p class="hint" style="margin:6px 0 0">Plug stock only a little thicker than the plug needs (${fmt(s.pocketDepth + s.glueGap + 1, 1)} mm: plug depth + 1 mm) keeps this quick. Thicker stock is better resawn or planed before the plug is cut.</p>`,
           `<p class="tfiles"><button class="btn small" data-nc="surface:${i}:surface">↓ Surfacing (${fmt(s.surfDia, 1)} mm bit)</button></p>${howto(`r${i}:surface`, [
-            [figSection("saw", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Optional: saw off most of the plug board, about 2 mm above the base. Surfacing is then quick."],
             [figSetup({ W: work!.wMm, H: work!.hMm, stage: 3, boardColor: baseC, boardLabel: P.base.name, mini: true, table: spoilTable() }, fx, holdItems(P.base.thickness)), holdFor(P.base.thickness).taped ? "Tape the base back down in the corner, the same way round." : "Clamp the base back in the corner, the same way round."],
-            [figZero("surf", zTxt(i), null, baseC), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
+            fromPlug
+              ? [figZero("surf", "Z = 0", null, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), `Surfacing bit: touch the top of the plug board and set <b>Z = 0</b>.`]
+              : [figZero("surf", zTxt(i), null, baseC), `Surfacing bit: touch the bare ${esc(P.base.name)} beside the plug and set <b>${zTxt(i)}</b>.`],
             [figSection("surface", baseC, woods[r.plugs[0]?.wood ?? 1]?.color ?? baseC), "Run the surfacing file: the board is flat again."],
-          ])}`)}
+          ])}`);
+        })()}
       </ol></section>`;
   }).join("");
   const d = derive(s, P.base, P.tones);
@@ -1411,7 +1424,7 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     // make up for surfacing: this round's inlay gets (rounds left, its own included) x surfacing per round
     extra: s.surfComp ? (plan.shapes.length - i) * sr : 0,
     depth: D, zTop, startDepth: S - (s.surfComp ? (plan.shapes.length - i) * sr : 0), plugDepth: D + gap,
-    zStart: zTop + Math.max(0, toneT - S), zEnd: -(i + 1) * sr,
+    zStart: op === "surface" ? plugTopZ(i) : zTop + Math.max(0, toneT - S), zEnd: -(i + 1) * sr,
     prefix, wood: plug ? slug(woods[plug.wood].name) : "",
     title: op === "pocket" ? `${P.name} - round ${i + 1} - pocket in the ${P.base.name}`
       : op === "plug" ? `${P.name} - round ${i + 1} - ${woods[plug!.wood].name} plug, mirrored`
@@ -1428,7 +1441,15 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     } : undefined,
     workOffset: s.zeroMode && !plug ? machineZero() : undefined,
   };
-  const key = JSON.stringify([roundCache?.of === result ? jobId : -1, op, i, wj ?? "", s, woods.map((w) => [w.uid, w.thickness]), P.name, req.fixtureTop]);
+  if (op === "surface" && surfFromPlug(i)) {
+    // Z0 on the plug board's top: everything shifts down by its height, and goes SURF_SEAT deeper in case it sits high
+    const top = plugTopZ(i);
+    req.zStart = 0;
+    req.zEnd = -(i + 1) * sr - top - SURF_SEAT;
+    if (req.fixtureTop !== undefined) req.fixtureTop -= top;
+    req.zeroNote = `Stock: the base with the plug board glued in, back in the corner stop. ${xyNote} Z0 = the TOP OF THE PLUG BOARD (the thickest, if several): it stands about ${fmt(top + i * sr, 2)} mm above the base; the file goes ${fmt(-req.zEnd, 2)} mm down, ${fmt(SURF_SEAT, 1)} mm more than planned in case the plug sits high.`;
+  }
+  const key = JSON.stringify([roundCache?.of === result ? jobId : -1, op, i, wj ?? "", s, woods.map((w) => [w.uid, w.thickness]), P.name, req.fixtureTop, op === "surface" ? [plugTopZ(i), surfFromPlug(i)] : 0]);
   let files = gcodeCache.get(key);
   if (!files) {
     const res = await generateWith(btn, req);
@@ -1456,6 +1477,29 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     toast(`${want.name}: about ${Math.max(1, Math.round(want.seconds / 60))} min of cutting. Simulate it before running.`);
   }
 }
+
+/** Surfacing from a Z0 on the plug board: this much deeper than planned, in case the plug sits a little high. */
+const SURF_SEAT = 0.2;
+/**
+ * How high the glued plug board's top stands above the base's ORIGINAL top in round i: its thickness
+ * less how far its face goes into the pocket (the start depth, less what surfacing make-up widened).
+ */
+function plugTopZ(i: number): number {
+  const plan = roundPlan(), s = P.settings, woods = allWoods();
+  const r = plan?.shapes[i];
+  if (!plan || !r) return 0;
+  const S = s.pocketDepth - s.glueGap, extra = s.surfComp ? (plan.shapes.length - i) * s.surfacePerRound : 0;
+  const toneT = Math.max(0, ...r.plugs.map((q) => woods[q.wood].thickness));
+  return -i * s.surfacePerRound + Math.max(0, toneT - (S - extra));
+}
+/** Does a glued plug board cover the whole base, so no bare base is left to touch off on? */
+function plugCovers(i: number): boolean {
+  const r = roundPlan()?.shapes[i];
+  if (!r || !work) return false;
+  const W = work.wMm, H = work.hMm;
+  return r.plugs.some((p) => { const k = plugKeep(p, W, H).keep; return k.x1 - k.x0 >= W - 0.5 && k.y1 - k.y0 >= H - 0.5; });
+}
+const surfFromPlug = (i: number) => P.settings.surfZero === 1 || plugCovers(i);
 
 /**
  * The part of a plug board that lands on the base when flipped (plug board coords, y down), and
@@ -1706,7 +1750,7 @@ async function loadSim(btn: HTMLButtonElement) {
         dia: part === "v" ? 2 * pl.depth * tan : s.millDia, vAngle: s.vAngle, zTop: 0,
         paint: { x0: 0, y0: 0, w: pl.board.w, h: pl.board.h, y: pl.board.t + 0.1, thick: part === "trim" ? pl.board.t : pl.depth } });
     } else {
-      run(file.text, { step: stepIx("Surface"), p0: 0, origin: [0, 0, T], bit: "surf", dia: s.surfDia, vAngle: s.vAngle, zTop: 1e6 });
+      run(file.text, { step: stepIx("Surface"), p0: 0, origin: [0, 0, T + (surfFromPlug(i) ? plugTopZ(i) : 0)], bit: "surf", dia: s.surfDia, vAngle: s.vAngle, zTop: 1e6 });
     }
   });
 }
@@ -2591,6 +2635,8 @@ function bindPanel() {
       return;
     }
     const angle = t.closest<HTMLElement>("[data-angle]")?.dataset.angle;
+    const sz = t.closest<HTMLElement>("[data-surfzero]")?.dataset.surfzero;
+    if (sz !== undefined) { P.settings.surfZero = Number(sz); touch(false); renderPanel(); return; }
     const rot = t.closest<HTMLElement>("[data-rot]")?.dataset.rot;
     if (rot !== undefined) { turnImage(rot === "0" ? 0 : P.settings.imgRot + Number(rot)); return; }
     const orient = t.closest<HTMLElement>("[data-orient]")?.dataset.orient;
@@ -2862,7 +2908,7 @@ function setSetting(key: NumericSetting, v: number) {
     vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
-    imgRot: [-180, 180], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
+    imgRot: [-180, 180], surfZero: [0, 1], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroHoleX: [-5000, 5000], zeroHoleY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
