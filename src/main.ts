@@ -874,6 +874,16 @@ function bbox(loops: Float32Array[]) {
   return { x0, y0, x1, y1 };
 }
 
+/** Rounds task (by key) -> the 3D view's step of the same name. */
+const S3_TITLE: Record<string, string> = { base: "Base in", clear: "Clear", v: "V-carve", plug: "Plug", glue: "Glue", surface: "Surface" };
+let s3Hi = ""; // the task highlighted for the 3D step shown
+
+/** Show the 3D step of this name, as if it were clicked under the 3D view. */
+function showS3Step(title: string) {
+  const go = () => { const k = s3Steps.findIndex((st) => st.title === title); if (k >= 0) viewer?.goto(k, true); };
+  if (view !== "3d") { view = "3d"; renderStageShell(); setTimeout(go, 500); } else go();
+}
+
 function renderRounds(): string {
   const plan = roundPlan();
   const intro = head(7, "Rounds", "Each round: cut the pocket, cut the mirrored plug, glue, let it cure, surface flat. Tick each step as you go; progress is saved, so you can come back tomorrow.");
@@ -892,7 +902,7 @@ function renderRounds(): string {
   /** Step numbers as the 3D view counts them; plugs of one round share theirs. */
   const no = (same = false) => (same ? lastNo : (lastNo = ++stepNo));
   const tick = (key: string, title: string, body: string, extra = "") => `
-    <li class="task ${P.done[key] ? "done" : ""}"><label><input type="checkbox" data-task="${key}" ${P.done[key] ? "checked" : ""} /> <b>${title}</b></label>
+    <li class="task ${P.done[key] ? "done" : ""}" data-s3title="${S3_TITLE[key.split(":")[1]] ?? ""}"><div class="tline"><input type="checkbox" data-task="${key}" ${P.done[key] ? "checked" : ""} aria-label="Done" /><button class="tname" data-s3go="${S3_TITLE[key.split(":")[1]] ?? ""}" title="Show this step in 3D">${title}</button></div>
       <div class="tdesc">${body}</div>${extra}</li>`;
   const cards = shapes.map((r, i) => {
     const keys = roundTasks(i, r), doneN = keys.filter((k) => P.done[k]).length;
@@ -960,7 +970,7 @@ function renderRounds(): string {
           return tick(`r${i}:surface`, `${surfNo} · Surface`,
           `The file starts at the plug board's top, about ${fmt(top, 1)} mm above the base, and comes down in ${fmt(s.surfStepdown, 2)} mm passes: through the plug board's backing, then ${fmt(sr)} mm of the base${fromPlug ? ` (and ${fmt(SURF_SEAT, 1)} mm more, see below)` : ""}. The board is then ${fmt(T - (i + 1) * sr - (fromPlug ? SURF_SEAT : 0), 2)} mm thick.
             <div style="margin:10px 0 0"><b style="display:block;margin-bottom:6px">Z0 for this file</b><span class="seg" role="group" aria-label="Z0 for surfacing" style="flex-wrap:wrap">
-              <button data-surfzero="0" aria-pressed="${!fromPlug}" ${covers ? "disabled" : ""}>Bare base beside the plug</button><button data-surfzero="1" aria-pressed="${fromPlug}">Top of the plug board</button></span>
+              <button data-surfzero="1" aria-pressed="${fromPlug}">Top of the plug board</button><button data-surfzero="0" aria-pressed="${!fromPlug}" ${covers ? "disabled" : ""}>Bare base beside the plug</button></span>
               <span class="hint" style="display:block;margin-top:6px">${covers
                 ? `The plug board covers the whole base, so there is no bare base to touch: Z0 goes on the plug board's top. How high it sits depends on how far the plug went in; the file goes ${fmt(SURF_SEAT, 1)} mm deeper than planned (${fmt(depth, 2)} mm in all) so the base is surely reached.`
                 : fromPlug
@@ -1775,6 +1785,14 @@ async function loadSim(btn: HTMLButtonElement) {
 
 function updateS3Bar() {
   if (!viewer) return;
+  if (P.step === "rounds") {
+    const title = s3Steps[viewer.step()]?.title ?? "";
+    $$("li.task").forEach((li) => li.classList.toggle("s3cur", !!title && li.dataset.s3title === title));
+    if (title !== s3Hi) {
+      s3Hi = title;
+      $$<HTMLElement>("li.task.s3cur")[0]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
   renderSimBar();
   const k = viewer.step();
   const ol = $(".s3-steps");
@@ -2653,6 +2671,8 @@ function bindPanel() {
       return;
     }
     const angle = t.closest<HTMLElement>("[data-angle]")?.dataset.angle;
+    const s3go = t.closest<HTMLElement>("[data-s3go]")?.dataset.s3go;
+    if (s3go !== undefined) { if (s3go) showS3Step(s3go); return; }
     const sz = t.closest<HTMLElement>("[data-surfzero]")?.dataset.surfzero;
     if (sz !== undefined) { P.settings.surfZero = Number(sz); touch(false); renderPanel(); return; }
     const rot = t.closest<HTMLElement>("[data-rot]")?.dataset.rot;

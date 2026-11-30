@@ -332,8 +332,12 @@ kbd { font: 11px var(--mono); border: 1px solid var(--rule); border-bottom-width
 .tasks { list-style: none; margin: 0; padding: 4px 10px 10px; display: grid; gap: 8px; counter-reset: t; }
 .task { border-top: 1px dashed var(--rule); padding-top: 8px; }
 .task label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.task .tline { display: flex; gap: 8px; align-items: flex-start; }
+.task .tname { font: 700 inherit; font-weight: 700; color: var(--ink); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+.task .tname:hover { color: var(--turq); text-decoration: underline; text-underline-offset: 3px; }
+.task.s3cur { background: color-mix(in srgb, var(--turq) 9%, transparent); box-shadow: inset 3px 0 0 var(--turq); margin-left: -8px; padding-left: 8px; border-radius: 0 6px 6px 0; }
 .task input { accent-color: var(--turq); width: 16px; height: 16px; margin-top: 2px; flex: none; }
-.task.done label b { text-decoration: line-through; text-decoration-color: var(--turq); color: var(--ink-3); }
+.task.done label b, .task.done .tname { text-decoration: line-through; text-decoration-color: var(--turq); color: var(--ink-3); }
 .tdesc { font-size: 12.5px; color: var(--ink-2); margin: 3px 0 0 24px; }
 .tfiles { margin: 6px 0 0 24px; }
 
