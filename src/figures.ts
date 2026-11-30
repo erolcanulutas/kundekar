@@ -441,6 +441,8 @@ export function figSection(kind: SectionKind, baseColor: string, plugColor: stri
     g += text(60, 6, "brush glue into every corner and crevice", 5, `fill="${INK}" class="figlabel" text-anchor="middle"`);
   } else if (kind === "press") {
     g += plugBoard(31.5, true);
+    // the plug seats on the V walls; its backing stays a little above the base, and that gap is surfaced off
+    g += `<path d="M100 -31.6V-29.9" stroke="${RED}" stroke-width="0.6"/>` + text(114, 5, "small gap above the base: the walls seat first", 4.4, `fill="${RED}" class="figlabel" text-anchor="end"`);
     g += arrow(60, 66, 60, 46, 1.4);
   } else if (kind === "clamp") {
     g += plugBoard(31.5, true);

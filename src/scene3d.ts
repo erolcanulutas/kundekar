@@ -843,10 +843,11 @@ export function createViewer(host: HTMLElement): Viewer {
         title: "Glue", caption: "Brush glue thinly over the pocket walls and into every corner and crevice, then flip the plug board face down and press it in. Clamp and let it cure.", dur: 7,
         run: (p) => {
           vbit.visible = false; plugWhole!.visible = false; plugCut!.visible = true; plugHold!.g.visible = false;
-          const back = seg(p, 0, 0.15);
+          // the plug board makes room first: it moves to where the base was, then the base comes back
+          const side = seg(p, 0, 0.12), back = seg(p, 0.1, 0.22), ret = seg(p, 0.6, 0.7);
           base.position.set(baseAside.x * (1 - back), 0, 0); hold.g.visible = back > 0.5;
           // the brush goes round the pocket; the glue builds up behind it
-          const g = seg(p, 0.15, 0.55);
+          const g = seg(p, 0.22, 0.58);
           brush.visible = g > 0 && g < 1;
           if (brush.visible) {
             const at = glueTrack.at(g);
@@ -855,11 +856,12 @@ export function createViewer(host: HTMLElement): Viewer {
           }
           glueFill.visible = g > 0; glueMat.opacity = 0.65 * g;
           // lift, flip about the plan-y axis (world Z) around the board's centre, land on the pocket
-          const lift = seg(p, 0.55, 0.67), flip = seg(p, 0.67, 0.85), land = seg(p, 0.85, 1);
+          const flip = seg(p, 0.7, 0.86), land = seg(p, 0.86, 1);
+          const off = baseAside.x * side * (1 - ret), up = 20 * side * (1 - ret) + 90 * ret; // aside and low, then back over the base and up
           if (land >= 1) glueFill.visible = false; // under the plug now
           const W = pl.board.w, T = pl.board.t, th = Math.PI * flip, cx = W / 2, cy = T / 2;
-          let px = cx - (cx * Math.cos(th) - cy * Math.sin(th));
-          let py = 90 * lift + cy - (cx * Math.sin(th) + cy * Math.cos(th));
+          let px = off + cx - (cx * Math.cos(th) - cy * Math.sin(th));
+          let py = up + cy - (cx * Math.sin(th) + cy * Math.cos(th));
           let pz = 0;
           if (land > 0) {
             // the mirrored plug lands where its shapes meet the pocket: corner at pl.at (base coords, y down)
