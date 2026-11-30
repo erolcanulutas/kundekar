@@ -1680,8 +1680,9 @@ async function loadSim(btn: HTMLButtonElement) {
       const { story } = buildStory();
       if (story.kind !== "kit") return;
       const sh = story.sheet, file = files[Math.min(k, files.length - 1)];
-      run(file.text, { step: stepIx("Cut"), p0: 0, origin: [sh.x, sh.y, sh.t], bit: "end", dia: fxSettings().tool, vAngle: s.vAngle, zTop: 0,
-        paint: { x0: sh.x, y0: sh.y, w: sh.w, h: sh.h, y: sh.t + 0.1, thick: sh.t } });
+      const lift = story.washers ? 0 : 0.6; // a taped sheet sits on the tape, as the scene lays it
+      run(file.text, { step: stepIx("Cut"), p0: 0, origin: [sh.x, sh.y, sh.t + lift], bit: "end", dia: fxSettings().tool, vAngle: s.vAngle, zTop: 0,
+        paint: { x0: sh.x, y0: sh.y, w: sh.w, h: sh.h, y: sh.t + lift + 0.1, thick: sh.t } });
     });
     return;
   }
