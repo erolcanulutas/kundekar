@@ -86,7 +86,7 @@ export function writeGcode(job: GcodeJob): GcodeOut {
         } else {
           const d0 = (p[0] - cx) ** 2 + (p[1] - cy) ** 2, d1 = (p[p.length - 2] - cx) ** 2 + (p[p.length - 1] - cy) ** 2;
           if (d0 < bd) { bd = d0; bi = i; rev = false; }
-          if (d1 < bd) { bd = d1; bi = i; rev = true; }
+          if (d1 < bd && !c.zs) { bd = d1; bi = i; rev = true; } // a ramp (zs) only runs the way it goes down
         }
       });
       const pi = c.paths.indexOf(left[bi]);
@@ -106,7 +106,8 @@ export function writeGcode(job: GcodeJob): GcodeOut {
       const lift = hop ? job.approachZ : job.safeZ;
       if (cz < lift) g0(null, null, lift);
       g0(pts[0], pts[1], null);
-      g0(null, null, Math.max(job.approachZ, z0));
+      // down fast to just above the material, or just above what is already cut here
+      g0(null, null, Math.max(c.cleared !== undefined && c.cleared < 0 ? Math.min(job.approachZ, c.cleared + 0.5) : job.approachZ, z0));
       g1(null, null, z0, job.plunge);
       for (let k = 2; k < pts.length; k += 2) {
         const zk = zz ? zz[k / 2] : null;

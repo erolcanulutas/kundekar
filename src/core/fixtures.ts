@@ -419,7 +419,11 @@ function preparePart(id: PartId, s: FixtureSettings): Prepared {
   return { def, holes, holeStart, outer: op, outerFloor, cbLevels, cbd, tabs: centres.length };
 }
 
-/** Toolpaths for one sheet of the kit: counterbores, then holes, then every outline (parts stay put until last). */
+/**
+ * Toolpaths for one sheet of the kit, part by part (nearest next): each bolt pocket all the way down and
+ * its hole straight after, the nearest pocket next, and once the part's holes are done its outline (tabs
+ * hold it). Every path is its own cut, so the writer keeps this order.
+ */
 export function sheetToolpaths(sheet: Sheet, items: KitItem[], s: FixtureSettings): FixtureJob {
   const prep = new Map<number, Prepared>();
   for (const p of sheet.parts) if (!prep.has(p.item)) prep.set(p.item, preparePart(p.id, items[p.item].s));
@@ -435,29 +439,54 @@ export function sheetToolpaths(sheet: Sheet, items: KitItem[], s: FixtureSetting
   };
   const cuts: Cut[] = [];
   const cbd = Math.max(0, ...[...prep.values()].map((p) => p.cbd));
-  if (cbd > 0) {
-    const passes = Math.max(1, Math.ceil(cbd / s.stepdown - 1e-9));
-    for (let k = 1; k <= passes; k++) {
-      for (const pl of sheet.parts) {
-        const pr = prep.get(pl.item)!, map = mapper(pl);
-        if (pr.cbd <= 0) continue;
-        const z = -Math.min(pr.cbd, (cbd * k) / passes);
-        for (const level of pr.cbLevels) cuts.push({ z, paths: level.map(map), closed: true });
+  const passes = cbd > 0 ? Math.max(1, Math.ceil(cbd / s.stepdown - 1e-9)) : 0;
+  const centre = (l: number[]) => { let x = 0, y = 0; for (let i = 0; i < l.length; i += 2) { x += l[i]; y += l[i + 1]; } return [x / (l.length / 2), y / (l.length / 2)]; };
+  let tabs = 0, at: [number, number] = [0, H]; // sheet coords, y down: start at X0 Y0
+  const left = sheet.parts.slice();
+  while (left.length) {
+    // the nearest part next (its middle)
+    const mid = (pl: Placement) => { const pr = prep.get(pl.item)!, o = mapper(pl)(pr.outer); let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity; for (let i = 0; i < o.length; i += 2) { a = Math.min(a, o[i]); b = Math.max(b, o[i]); c = Math.min(c, o[i + 1]); d = Math.max(d, o[i + 1]); } return [(a + b) / 2, (c + d) / 2]; };
+    const pl = left.reduce((p, q) => { const [px, py] = mid(p), [qx, qy] = mid(q); return Math.hypot(px - at[0], py - at[1]) <= Math.hypot(qx - at[0], qy - at[1]) ? p : q; });
+    left.splice(left.indexOf(pl), 1);
+    const pr = prep.get(pl.item)!, map = mapper(pl);
+    // each hole with the pocket rings around it (a ring belongs to the hole whose middle is nearest)
+    const holes = pr.holes.map((l, i) => ({ l, i, c: map(centre(l)) as [number, number], rings: [] as number[][][] }));
+    if (pr.cbd > 0 && holes.length) {
+      for (const level of pr.cbLevels) {
+        const byHole = holes.map(() => [] as number[][]);
+        for (const loop of level) {
+          const [x, y] = map(centre(loop));
+          let best = 0, bd = Infinity;
+          holes.forEach((h, k) => { const d = Math.hypot(h.c[0] - x, h.c[1] - y); if (d < bd) { bd = d; best = k; } });
+          byHole[best].push(loop);
+        }
+        holes.forEach((h, k) => { if (byHole[k].length) h.rings.push(byHole[k]); });
       }
     }
-  }
-  const holePaths: number[][] = [], holeZs: number[][] = [];
-  const outerPaths: number[][] = [], outerZs: number[][] = [];
-  let tabs = 0;
-  for (const pl of sheet.parts) {
-    const pr = prep.get(pl.item)!, map = mapper(pl);
-    pr.holes.forEach((l, i) => { const sp = spiralDown(l, pr.holeStart[i], zEnd, s.stepdown); holePaths.push(map(sp.pts)); holeZs.push(sp.zs); });
+    const todo = holes.slice();
+    while (todo.length) {
+      const h = todo.reduce((p, q) => (Math.hypot(p.c[0] - at[0], p.c[1] - at[1]) <= Math.hypot(q.c[0] - at[0], q.c[1] - at[1]) ? p : q));
+      todo.splice(todo.indexOf(h), 1);
+      // the pocket, pass by pass down, its rings from the middle out
+      let prev: number | undefined;
+      for (let k = 1; k <= passes && h.rings.length; k++) {
+        const z = -Math.min(pr.cbd, (cbd * k) / passes);
+        if (prev !== undefined && z >= prev - 1e-9) continue;
+        for (const level of h.rings) for (const loop of level) cuts.push({ z, paths: [map(loop)], closed: true, cleared: prev });
+        prev = z;
+      }
+      // then its hole, from the pocket floor down
+      const sp = spiralDown(h.l, pr.holeStart[h.i], zEnd, s.stepdown);
+      cuts.push({ z: zEnd, paths: [map(sp.pts)], closed: false, zs: [sp.zs], cleared: h.rings.length ? pr.holeStart[h.i] : undefined });
+      at = h.c;
+    }
+    // and the part's outline
     const sp = spiralDown(pr.outer, 0, zEnd, s.stepdown, (i) => pr.outerFloor[i]);
-    outerPaths.push(map(sp.pts)); outerZs.push(sp.zs);
+    const o = map(sp.pts);
+    cuts.push({ z: zEnd, paths: [o], closed: false, zs: [sp.zs] });
+    at = [o[o.length - 2], o[o.length - 1]];
     tabs = Math.max(tabs, pr.tabs);
   }
-  if (holePaths.length) cuts.push({ z: zEnd, paths: holePaths, closed: false, zs: holeZs });
-  cuts.push({ z: zEnd, paths: outerPaths, closed: false, zs: outerZs });
   return { cuts, sheetW: sheet.w, sheetH: sheet.h, tabs };
 }
 

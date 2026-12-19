@@ -23,6 +23,7 @@ export interface Cut {
   paths: number[][]; // x,y pairs in board mm (y down, as in the SVG)
   closed: boolean;
   zs?: number[][]; // optional per-point Z for each path (variable-depth passes)
+  cleared?: number; // already cut down to this Z where each path starts: rapid down to just above it
 }
 
 export interface Field {
