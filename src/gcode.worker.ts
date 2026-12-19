@@ -20,6 +20,7 @@ export interface GcodeRequest {
   mill: (MillParams & { feed: number; plunge: number }) | null;
   surf: MillParams & { feed: number; plunge: number };
   rpm: number;
+  rpms?: { v: number; mill: number; surf: number; kit: number }; // each tool's spindle speed (rpm when missing)
   safeZ: number;
   flavor: Flavor;
   // pocket
@@ -108,7 +109,7 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
       const out = writeGcode({
         title: `Kundekar - ${q.title}`,
         notes: [`Tool: ${tool}`, q.zeroNote],
-        cuts, stockH: q.stockH, feed, plunge, rpm: q.rpm, safeZ: q.safeZ, approachZ, flavor: q.flavor, workOffset: q.workOffset, shift: q.shift,
+        cuts, stockH: q.stockH, feed, plunge, rpm: rpmOf(q, name), safeZ: q.safeZ, approachZ, flavor: q.flavor, workOffset: q.workOffset, shift: q.shift,
       });
       const lines = out.text.split("\n");
       lines.splice(1, 0, `(Estimated time about ${Math.max(1, Math.round(out.seconds / 60))} min)`);
@@ -181,6 +182,12 @@ self.onmessage = (e: MessageEvent<GcodeRequest>) => {
   }
 };
 
+/** The spindle speed of the tool a file (by its name) runs. */
+function rpmOf(q: GcodeRequest, name: string): number {
+  if (!q.rpms) return q.rpm;
+  return q.op === "fixture" ? q.rpms.kit : /-V\d+$/.test(name) ? q.rpms.v : /surface/.test(name) ? q.rpms.surf : q.rpms.mill;
+}
+
 /**
  * Tool changes: every file starts by loading its tool (T# M6), and a step's files (pocket: clear then
  * V-carve; plug: clear, V-carve, cut-out) become one file with a change between them.
@@ -199,7 +206,7 @@ function withToolChanges(files: GcodeFile[], q: GcodeRequest): GcodeFile[] {
     L.push(`(TOOL ${first ? "" : "CHANGE "}T${T}: ${tool})`, `T${T} M6`);
     if (tc.len === 1) L.push(`G43 H${T}`);
     if (tc.len === 2) L.push(`(Touch off Z with the new tool on the same surface as before and set the same Z, then resume.)`, "M0");
-    L.push(`M3 S${Math.round(q.rpm)}`, `G0 Z${q.safeZ}`);
+    L.push(`M3 S${Math.round(q.rpms?.[kind] ?? q.rpm)}`, `G0 Z${q.safeZ}`);
     return L;
   };
   const tail = [`G0 Z${q.safeZ}`, "M5", "M30", ""];

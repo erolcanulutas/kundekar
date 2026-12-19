@@ -35,7 +35,11 @@ export interface MachineSettings {
   vTip: number; // flat at the tip (0 = sharp)
   vFlutes: number;
   vShank: number;
-  rpm: number;
+  rpm: number; // before each tool had its own: the starting value for vRpm, millRpm, surfRpm and fxRpm
+  vRpm: number; // spindle speed of each tool
+  millRpm: number;
+  surfRpm: number;
+  fxRpm: number;
   millOn: number; // 1 = clear pocket floors with a flat end mill, 0 = V-bit only
   millDia: number;
   millFlutes: number;
@@ -141,6 +145,10 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   vFlutes: 2,
   vShank: 6.35,
   rpm: 18000,
+  vRpm: 18000,
+  millRpm: 18000,
+  surfRpm: 16000,
+  fxRpm: 18000,
   millOn: 1,
   millDia: 3.175,
   millFlutes: 2,
@@ -249,7 +257,7 @@ export const FEED_PRESETS = ["Careful", "Standard", "Aggressive"] as const;
 /** Settings a preset writes. */
 export const FEED_KEYS = ["vFeed", "vPlunge", "millFeed", "millPlunge", "millStepdown", "millStepover", "surfFeed", "surfStepdown", "surfStepover"] as const;
 /** Settings a preset reads: change one and the preset is worked out again. */
-export const BIT_KEYS = ["rpm", "vAngle", "vDia", "vFlutes", "pocketDepth", "millDia", "millFlutes", "millLen", "surfDia", "surfFlutes"] as const;
+export const BIT_KEYS = ["vRpm", "millRpm", "surfRpm", "vAngle", "vDia", "vFlutes", "pocketDepth", "millDia", "millFlutes", "millLen", "surfDia", "surfFlutes"] as const;
 
 /**
  * Feeds and depths per pass from the bits, for hardwood: chip load (mm per tooth) grows with the
@@ -259,11 +267,11 @@ export const BIT_KEYS = ["rpm", "vAngle", "vDia", "vFlutes", "pocketDepth", "mil
 export function presetFeeds(s: MachineSettings, k: number) {
   const ck = [0.006, 0.01, 0.015][k], cap = [0.05, 0.08, 0.11][k], plunge = [0.25, 0.33, 0.5][k];
   const chip = (d: number) => Math.min(cap, Math.max(0.008, d * ck));
-  const feed = (d: number, fl: number) => Math.min(8000, Math.max(100, Math.round((s.rpm * Math.max(1, fl) * chip(d)) / 50) * 50));
+  const feed = (d: number, fl: number, rpm: number) => Math.min(8000, Math.max(100, Math.round((rpm * Math.max(1, fl) * chip(d)) / 50) * 50));
   const r10 = (v: number) => Math.max(20, Math.round(v / 10) * 10);
   const tan = Math.tan(((Math.min(s.vAngle, 120) / 2) * Math.PI) / 180);
   const vEff = Math.min(s.vDia, Math.max(1, 2 * s.pocketDepth * tan));
-  const vFeed = feed(vEff, s.vFlutes), millFeed = feed(s.millDia, s.millFlutes), surfFeed = feed(s.surfDia, s.surfFlutes);
+  const vFeed = feed(vEff, s.vFlutes, s.vRpm), millFeed = feed(s.millDia, s.millFlutes, s.millRpm), surfFeed = feed(s.surfDia, s.surfFlutes, s.surfRpm);
   return {
     vFeed, vPlunge: r10(vFeed * plunge),
     millFeed, millPlunge: r10(millFeed * plunge),

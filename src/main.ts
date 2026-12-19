@@ -222,6 +222,9 @@ async function loadProject(p: Project) {
   // the workshop is the same for every project: its latest settings and kit (the first time, they come from this project)
   const shop = shopProfile.get();
   if (shop) { Object.assign(P.settings, shop.settings); if (shop.kit) P.kit = shop.kit; }
+  // one spindle speed for every tool, before each had its own: start each from it
+  const had = { ...p.settings, ...shop?.settings } as Partial<typeof P.settings>;
+  for (const k of ["vRpm", "millRpm", "surfRpm", "fxRpm"] as const) if (had[k] === undefined && had.rpm !== undefined) P.settings[k] = had.rpm;
   else shopProfile.set(P.settings, P.kit);
   const old = p.settings as Partial<typeof P.settings> & { simplify?: number; zeroHoleX?: number; zeroHoleY?: number };
   for (const k of Object.keys(P.done ?? {})) {
@@ -683,7 +686,6 @@ function renderMachine(): string {
     <div class="sec"><h3>Your CNC</h3>
       ${numField("machineX", "Work area X", "How far your machine travels left to right.", 50, 5000, 1)}
       ${numField("machineY", "Work area Y", "Front to back. Boards and the kit's sheets are checked against this.", 50, 5000, 1)}
-      ${numField("rpm", "Spindle", "Used for all tools, and for the feeds the presets work out.", 1000, 60000, 500, "rpm")}
       ${numField("safeZ", "Safe height", "Rapid moves above the work and clamps.", 1, 100, 1)}
       <div class="field"><label>G-code files</label><span class="seg" role="group" aria-label="G-code flavour">
         <button data-flavor="mach3" aria-pressed="${s.flavor === "mach3"}">Mach3 (.tap)</button><button data-flavor="generic" aria-pressed="${s.flavor === "generic"}">Generic (.nc)</button></span>
@@ -703,6 +705,7 @@ function renderMachine(): string {
       ${numField("vDia", "Cutting diameter", `Across the top of the cone. Its cone reaches ${fmt(Math.max(0, (s.vDia - s.vTip) / 2) / tan, 1)} mm deep; plugs need ${fmt(s.pocketDepth + s.glueGap, 1)} mm.`, 1, 50, 0.05)}
       ${numField("vTip", "Flat tip", "0 for a sharp point. Some engraving bits have a small flat.", 0, 5, 0.05)}
       ${numField("vFlutes", "Flutes", "", 1, 6, 1, "")}
+      ${numField("vRpm", "Spindle speed", "This bit's files run the spindle at this speed; the presets work its feeds out from it.", 1000, 60000, 500, "rpm")}
       ${numField("vShank", "Shank", "Kept for your notes.", 1, 20, 0.05)}
       ${numField("vFeed", "Feed", "", 50, 10000, 50, "mm/min")}
       ${numField("vPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
@@ -712,6 +715,7 @@ function renderMachine(): string {
       <label class="check" style="margin-bottom:10px"><input type="checkbox" data-act="millOn" ${s.millOn ? "checked" : ""} /> Clear wide floors with a flat end mill (much faster)</label>
       ${s.millOn ? `${numField("millDia", "Diameter", "", 0.5, 25, 0.025)}
       ${numField("millFlutes", "Flutes", "", 1, 6, 1, "")}
+      ${numField("millRpm", "Spindle speed", "", 1000, 60000, 500, "rpm")}
       ${numField("millLen", "Cutting length", "How deep its flutes reach.", 1, 80, 0.5)}
       ${numField("millShank", "Shank", "", 1, 20, 0.05)}
       ${numField("millFeed", "Feed", "", 50, 10000, 50, "mm/min")}
@@ -722,6 +726,7 @@ function renderMachine(): string {
     <div class="sec"><h3>Surfacing bit</h3>
       ${numField("surfDia", "Diameter", "", 3, 80, 0.5)}
       ${numField("surfFlutes", "Flutes", "Cutting inserts or flutes.", 1, 8, 1, "")}
+      ${numField("surfRpm", "Spindle speed", "Big surfacing cutters usually run slower.", 1000, 60000, 500, "rpm")}
       ${numField("surfShank", "Shank", "", 1, 20, 0.05)}
       ${numField("surfFeed", "Feed", "", 50, 10000, 50, "mm/min")}
       ${numField("surfStepdown", "Depth per pass", "The glued plug board stands proud; it is flattened in passes this deep.", 0.05, 5, 0.05)}
@@ -973,7 +978,7 @@ async function downloadPiece(btn: HTMLButtonElement) {
     id: ++gcodeSeq, op: "piece", loops: [], stockW: work.wMm, stockH: work.hMm,
     v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill,
     surf: { dia: s.surfDia, stepover: s.surfStepover / 100, stepdown: s.surfStepdown, feed: s.surfFeed, plunge: s.millPlunge },
-    rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
+    rpm: s.millRpm, rpms: rpms(), safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
     prefix: `${fileName(P).replace(".kundekar.json", "")}-`, wood: "", title: `${P.name} - cutting the piece out`,
     zeroNote: `Stock: the base board, back in the corner stop. ${xyNote} Z0 = its ORIGINAL top surface (it is now ${fmt(n * s.surfacePerRound, 2)} mm lower: touch the top and set Z = ${fmt(-n * s.surfacePerRound, 2)}). Cuts through, with tabs.`,
     shift: { x: st.offX, y: st.offY }, workOffset: s.zeroMode ? machineZero() : undefined, tools: toolChange(),
@@ -1415,6 +1420,7 @@ function renderFixing(): string {
       ${part("lever", "Lever clamp", "Slot and round nose: slide it to the board, swing it to wedge, then tighten.", numField("fxLeverLen", "Length", "", 80, 400, 5))}
       <details class="more"><summary>Cutter for the kit</summary>
         ${numField("fxTool", "End mill diameter", "", 1, 12, 0.025)}
+        ${numField("fxRpm", "Spindle speed", "", 1000, 60000, 500, "rpm")}
         ${numField("fxFeed", "Feed", "", 50, 10000, 50, "mm/min")}
         ${numField("fxPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
         ${numField("fxStepdown", "Depth per lap", "Holes and outlines are cut as a continuous ramp, this much deeper each lap.", 0.2, 10, 0.1)}
@@ -1488,7 +1494,7 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement, onFil
   const missK = onFiles ? null : missingTool(["kit"]);
   if (missK) { toast(missK); return; }
   const fileBase = id === "set" ? "set" : `${id === "cam" || id === "lever" ? id + "-clamp" : id}-x${count}`;
-  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.rpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0, onFiles ? 0 : toolChange()]);
+  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.fxRpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0, onFiles ? 0 : toolChange()]);
   let files = gcodeCache.get(key);
   if (!files) {
     const name = id === "set" ? "the whole set" : partDefs(f, f.tool / 2)[id].name;
@@ -1496,7 +1502,7 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement, onFil
       id: ++gcodeSeq, op: "fixture", fixture: { items, s: f, maxW, maxH, name: fileBase, sheets: id === "set" ? kitSheets(f).sheets : undefined },
       loops: [], stockW: 0, stockH: 0, v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill: null,
       surf: { dia: s.surfDia, stepover: 0.4, stepdown: 1, feed: s.surfFeed, plunge: s.millPlunge },
-      rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
+      rpm: s.fxRpm, rpms: rpms(), safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
       prefix: "kundekar-kit-", wood: "", title: `workholding kit - ${name}${count > 1 ? ` x ${count}` : ""}`, zeroNote: "", tools: onFiles ? undefined : toolChange(),
     });
     if (!res) return;
@@ -1597,7 +1603,7 @@ async function downloadGcode(spec: string, btn: HTMLButtonElement, onFile?: (fil
     v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge,
     mill: s.millOn ? { dia: s.millDia, stepover: s.millStepover / 100, stepdown: s.millStepdown, feed: s.millFeed, plunge: s.millPlunge } : null,
     surf: { dia: s.surfDia, stepover: s.surfStepover / 100, stepdown: s.surfStepdown, feed: s.surfFeed, plunge: s.millPlunge },
-    rpm: s.rpm, safeZ: s.safeZ, flavor: s.flavor,
+    rpm: s.millRpm, rpms: rpms(), safeZ: s.safeZ, flavor: s.flavor,
     // make up for surfacing: this round's inlay gets (rounds left, its own included) x surfacing per round
     extra: s.surfComp ? (plan.shapes.length - i) * sr : 0,
     depth: D, zTop, startDepth: S - (s.surfComp ? (plan.shapes.length - i) * sr : 0), plugDepth: D + gap,
@@ -3134,7 +3140,7 @@ function sizeChanged(rerender: boolean) {
 }
 
 /** Settings that only go into the G-code files: changing them doesn't redo the image work. */
-const NO_REPROCESS = new Set<string>([...FEED_KEYS, "vDia", "vTip", "vFlutes", "vShank", "millFlutes", "millLen", "millShank", "surfFlutes", "surfShank", "feedPreset", "rpm", "vStep", "surfDia", "toolChange", "toolLen", "tMill", "tV", "tSurf", "tKit", "plugBand", "bigStock", "stockW", "stockH", "pieceX", "pieceY", "cutShape", "cutRadius", "cutBand"]);
+const NO_REPROCESS = new Set<string>([...FEED_KEYS, "vDia", "vTip", "vFlutes", "vShank", "millFlutes", "millLen", "millShank", "surfFlutes", "surfShank", "feedPreset", "rpm", "vRpm", "millRpm", "surfRpm", "fxRpm", "vStep", "surfDia", "toolChange", "toolLen", "tMill", "tV", "tSurf", "tKit", "plugBand", "bigStock", "stockW", "stockH", "pieceX", "pieceY", "cutShape", "cutRadius", "cutBand"]);
 
 /** Set the feeds and depths per pass from the bits, at a preset; the fields on the page follow. */
 function applyFeedPreset(k: number, save = true) {
@@ -3150,11 +3156,14 @@ function applyFeedPreset(k: number, save = true) {
   if (r) r.innerHTML = chipReadout();
   if (save) { touch(false); refreshLive(); }
 }
+/** Each tool's spindle speed, for the G-code. */
+const rpms = () => ({ v: P.settings.vRpm, mill: P.settings.millRpm, surf: P.settings.surfRpm, kit: P.settings.fxRpm });
+
 /** What each bit takes per tooth at the current feeds. */
 function chipReadout(): string {
-  const s = P.settings, per = (feed: number, fl: number) => feed / (s.rpm * Math.max(1, fl));
-  const row = (name: string, feed: number, fl: number) => `<dt>${name}</dt><dd>${fmt(feed, 0)} mm/min · ${fmt(per(feed, fl), 3)} mm per tooth</dd>`;
-  return row("V-bit", s.vFeed, s.vFlutes) + (s.millOn ? row("End mill", s.millFeed, s.millFlutes) : "") + row("Surfacing bit", s.surfFeed, s.surfFlutes);
+  const s = P.settings, per = (feed: number, fl: number, rpm: number) => feed / (rpm * Math.max(1, fl));
+  const row = (name: string, feed: number, fl: number, rpm: number) => `<dt>${name}</dt><dd>${fmt(feed, 0)} mm/min at ${fmt(rpm, 0)} rpm · ${fmt(per(feed, fl, rpm), 3)} mm per tooth</dd>`;
+  return row("V-bit", s.vFeed, s.vFlutes, s.vRpm) + (s.millOn ? row("End mill", s.millFeed, s.millFlutes, s.millRpm) : "") + row("Surfacing bit", s.surfFeed, s.surfFlutes, s.surfRpm);
 }
 
 let liveTimer = 0;
@@ -3162,7 +3171,7 @@ function setSetting(key: NumericSetting, v: number) {
   const limits: Record<NumericSetting, [number, number]> = {
     widthMm: [20, 2000], heightMm: [20, 2000], marginMm: [0, 200], imgX: [-5000, 5000], imgY: [-5000, 5000], imgWidthMm: [5, 5000], vAngle: [10, 150], pocketDepth: [0.2, 10], glueGap: [0, 3],
     surfacePerRound: [0, 2], minRetained: [0.05, 5], minLineMm: [0, 10], minAreaMm2: [0, 100], colorWeight: [0, 1], smoothing: [0, 1], cureHours: [0.5, 168],
-    vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
+    vFeed: [50, 10000], vPlunge: [20, 5000], vStep: [0.05, 1], rpm: [1000, 60000], vRpm: [1000, 60000], millRpm: [1000, 60000], surfRpm: [1000, 60000], fxRpm: [1000, 60000], millOn: [0, 1], millDia: [0.5, 25],
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     imgRot: [-180, 180], surfZero: [0, 1], bigStock: [0, 1], stockW: [20, 5000], stockH: [20, 5000], pieceX: [0, 2000], pieceY: [0, 2000], cutShape: [0, 2], cutRadius: [0, 500], cutBand: [1, 50], toolChange: [0, 2], toolLen: [0, 2], tMill: [0, 999], tV: [0, 999], tSurf: [0, 999], tKit: [0, 999], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
