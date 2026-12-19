@@ -593,7 +593,7 @@ export function surfacingToolpaths(wMm: number, hMm: number, mill: MillParams, z
  * a last lap at the bottom, with tabs left standing so the pieces stay put until the end.
  */
 export function profileToolpaths(loops: number[][], thick: number, mill: MillParams, zTop = 0): Cut[] {
-  const zEnd = -(thick + 0.2);
+  const zEnd = -(thick + 0.1); // 0.1 mm into what is below
   const tabH = Math.max(1, Math.min(2.5, thick * 0.3)), tabTop = -thick + tabH, tabLen = 6 + mill.dia;
   const paths: number[][] = [], zs: number[][] = [];
   for (const l0 of loops) {
@@ -659,7 +659,7 @@ export function pieceOutline(w: number, h: number, shape: number, r: number, ban
 }
 
 export function trimToolpaths(wMm: number, hMm: number, keep: { x0: number; y0: number; x1: number; y1: number }, thick: number, mill: MillParams): Cut[] {
-  const R = mill.dia / 2, zEnd = -(thick + 0.2);
+  const R = mill.dia / 2, zEnd = -(thick + 0.1);
   const tabH = Math.max(1, Math.min(2.5, thick * 0.3)), tabTop = -thick + tabH, tabLen = 6 + mill.dia;
   const lines: [number, number, number, number][] = [];
   const ext = R + 1;

@@ -423,7 +423,7 @@ function preparePart(id: PartId, s: FixtureSettings): Prepared {
 export function sheetToolpaths(sheet: Sheet, items: KitItem[], s: FixtureSettings): FixtureJob {
   const prep = new Map<number, Prepared>();
   for (const p of sheet.parts) if (!prep.has(p.item)) prep.set(p.item, preparePart(p.id, items[p.item].s));
-  const zEnd = -(sheet.thick + 0.2); // 0.2 mm into the spoilboard so parts come free
+  const zEnd = -(sheet.thick + 0.1); // 0.1 mm into the spoilboard so parts come free
   const H = sheet.h;
   const mapper = (pl: Placement) => {
     const at = placer(prep.get(pl.item)!.def, pl);

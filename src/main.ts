@@ -961,7 +961,7 @@ function pieceCard(n: number): string {
   const shape = ["a rectangle" + (s.cutRadius > 0 ? `, corners rounded ${fmt(s.cutRadius)} mm` : ""), "an ellipse", `${fmt(s.cutBand)} mm round the artwork`][s.cutShape] ?? "a rectangle";
   return `<section class="round sel ${done ? "done" : ""}"><div class="rhead" style="cursor:default"><span class="rn">✂</span><span class="rw">Cut the piece out</span><span class="rs">${done ? "✓ done" : ""}</span></div>
     <ol class="tasks"><li class="task ${done ? "done" : ""}"><div class="tline"><input type="checkbox" data-task="${key}" ${done ? "checked" : ""} aria-label="Done" /><b>Cut out</b></div>
-      <div class="tdesc">${fmt(s.millDia, 1)} mm end mill, through the ${fmt(T, 1)} mm board and 0.2 mm into what is below, along ${shape}. Small tabs hold the piece: cut them with a knife and sand flush. The shape is set in step 1.</div>
+      <div class="tdesc">${fmt(s.millDia, 1)} mm end mill, through the ${fmt(T, 1)} mm board and 0.1 mm into what is below, along ${shape}. Small tabs hold the piece: cut them with a knife and sand flush. The shape is set in step 1.</div>
       <p class="tfiles"><button class="btn small" data-nc="piece">↓ Cut out (end mill)</button></p></li></ol></section>`;
 }
 
@@ -1434,7 +1434,7 @@ function renderFixing(): string {
         <div class="field"><label>Holding the sheet</label><span class="seg" role="group" aria-label="Holding the sheet">
           <button data-fxhold="0" aria-pressed="${!s.fxHold}">Tape + CA</button><button data-fxhold="1" aria-pressed="${!!s.fxHold}">Washers or screws</button></span>
           <span class="hint">${s.fxHold
-            ? "Bolt big washers (M6 × 30 mm) into the spoilboard holes just outside the sheet so they overlap its edge by about 10 mm, or screw through its edge into the spoilboard. The parts are laid out 25 mm in from every edge, clear of them."
+            ? `Bolt big washers (M6 × 30 mm) into the spoilboard holes just outside the sheet so they overlap its edge by about 10 mm, or screw through its edge into the spoilboard. The parts are laid out 25 mm in from every edge, clear of them, and the kit's files travel at least ${washerClear()} mm above the sheet (Safe height${P.settings.safeZ >= washerClear() ? "" : `, ${fmt(P.settings.safeZ)} mm in step 3, is raised for them`}) so the bit clears the bolt heads.`
             : "Blue painter's tape on the spoilboard and on the sheet's back (face down on the bench), CA dots spread evenly over the spoilboard tape, then flip the sheet over onto it and press 30 s. Nothing at the edges, so the parts can sit close to them. Lift the sheet with a putty knife afterwards."}
             Zero X0 Y0 on the sheet's bottom-left corner and Z0 on its top.</span></div>
         <div class="field"><label>Sheet size</label><span class="seg" role="group" aria-label="Sheet size">
@@ -1442,7 +1442,7 @@ function renderFixing(): string {
           <span class="hint">${s.fxStock ? "The parts are laid out on your sheet; whatever doesn't fit goes on a second sheet of the same size." : "The parts are packed as tight as they go; the drawing below gives the sheet size to cut."}</span></div>
         ${s.fxStock ? numField("fxStockW", "Sheet width", "Left to right on the machine (X).", 50, 5000, 1) + numField("fxStockH", "Sheet depth", "Front to back (Y).", 50, 5000, 1) : ""}
         <div data-live="fxsheet"></div></div>
-      <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
+      <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.1 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
       <div data-live="fxwarns"></div>
     </div>
     <div class="sec"><h3>2 · Set up the base board <span>drawn to scale</span></h3>
@@ -1495,7 +1495,7 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement, onFil
   const missK = onFiles ? null : missingTool(["kit"]);
   if (missK) { toast(missK); return; }
   const fileBase = id === "set" ? "set" : `${id === "cam" || id === "lever" ? id + "-clamp" : id}-x${count}`;
-  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.fxRpm, s.safeZ, s.flavor, id === "set" ? kitSheets(f).sheets : 0, onFiles ? 0 : toolChange()]);
+  const key = JSON.stringify(["fx", id, items, f, maxW, maxH, s.fxRpm, kitSafeZ(), s.flavor, id === "set" ? kitSheets(f).sheets : 0, onFiles ? 0 : toolChange()]);
   let files = gcodeCache.get(key);
   if (!files) {
     const name = id === "set" ? "the whole set" : partDefs(f, f.tool / 2)[id].name;
@@ -1503,7 +1503,7 @@ async function downloadFixture(id: PartId | "set", btn: HTMLButtonElement, onFil
       id: ++gcodeSeq, op: "fixture", fixture: { items, s: f, maxW, maxH, name: fileBase, sheets: id === "set" ? kitSheets(f).sheets : undefined },
       loops: [], stockW: 0, stockH: 0, v: { angle: s.vAngle, step: s.vStep }, vFeed: s.vFeed, vPlunge: s.vPlunge, mill: null,
       surf: { dia: s.surfDia, stepover: 0.4, stepdown: 1, feed: s.surfFeed, plunge: s.millPlunge },
-      rpm: s.fxRpm, rpms: rpms(), safeZ: s.safeZ, flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
+      rpm: s.fxRpm, rpms: rpms(), safeZ: kitSafeZ(), flavor: s.flavor, depth: 0, zTop: 0, startDepth: 0, plugDepth: 0, zStart: 0, zEnd: 0,
       prefix: "kundekar-kit-", wood: "", title: `workholding kit - ${name}${count > 1 ? ` x ${count}` : ""}`, zeroNote: "", tools: onFiles ? undefined : toolChange(),
     });
     if (!res) return;
@@ -3157,6 +3157,11 @@ function applyFeedPreset(k: number, save = true) {
   if (r) r.innerHTML = chipReadout();
   if (save) { touch(false); refreshLive(); }
 }
+/** Bolt head plus washer standing on the kit's sheet when it is held at its edges, and 3 mm to spare. */
+const washerClear = () => { const b = BOLTS[P.settings.fxBolt]; return Math.ceil(b.headH + Math.max(2, b.washerT) + 3); };
+/** Safe height for the kit's files: over the washers that hold the sheet, whatever the projects use. */
+const kitSafeZ = () => (P.settings.fxHold ? Math.max(P.settings.safeZ, washerClear()) : P.settings.safeZ);
+
 /** Each tool's spindle speed, for the G-code. */
 const rpms = () => ({ v: P.settings.vRpm, mill: P.settings.millRpm, surf: P.settings.surfRpm, kit: P.settings.fxRpm });
 
