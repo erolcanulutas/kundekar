@@ -1321,7 +1321,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
       const thicks = new Set(items.map((it) => it.s.thick)).size, fit = oneSheetPossible(f, items);
       const one = sheets.length <= 1 ? ""
         : oneSheet ? `<p class="hint"><button class="btn small" data-fxone>Stop searching</button> Looking for a one-sheet layout, up to ${Math.max(0, Math.ceil((oneSheet.until - Date.now()) / 1000))} s more.</p>`
-        : thicks > 1 ? `<p class="hint">The set uses ${thicks} sheet thicknesses, so it needs at least ${thicks} sheets.</p>`
+        : thicks > 1 ? `<p class="hint">The set uses ${thicks} sheet thicknesses (${[...new Set(items.map((it) => it.s.thick))].sort((a, b) => b - a).map((t) => `${fmt(t)} mm: ${[...new Set(items.filter((it) => it.s.thick === t).map((it) => PART_NAMES[it.id].toLowerCase() + "s"))].join(", ")}`).join("; ")}), so it needs at least ${thicks} sheets. <button class="btn small" data-fxsamethick>Make every part ${fmt(f.thick)} mm</button></p>`
         : !fit.ok ? `<p class="hint">One sheet can't hold it: the parts need about ${Math.round(fit.need / 100)} cm², the work area has ${Math.round(fit.have / 100)} cm² inside the margins.</p>`
         : `<p class="hint"><button class="btn small" data-fxone>Search until it fits on one sheet</button> Keeps trying new layouts, up to 2 minutes.</p>`;
       return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, items)}</button>
@@ -2750,6 +2750,12 @@ function bindPanel() {
     if (nc) { const b = t.closest<HTMLButtonElement>("[data-nc]")!; if (!stopIfBusy(b)) downloadGcode(nc, b); return; }
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
+    if (t.closest("[data-fxsamethick]")) {
+      const th = P.settings.fxThick;
+      for (const e of kitEntries()) e.size = { ...e.size, thick: th };
+      touch(false); renderPanel(); toast(`Every part in the set is ${fmt(th)} mm now`);
+      return;
+    }
     if (t.closest("[data-fxone]")) {
       if (oneSheet) { oneSheet = null; nestWorker?.terminate(); nestWorker = null; if (nest) nest.running = false; }
       else { oneSheet = { until: Date.now() + 120000 }; startNest(6000); }
@@ -3144,7 +3150,9 @@ function setSetting(key: NumericSetting, v: number) {
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxStock: [0, 1], fxStockW: [50, 5000], fxStockH: [50, 5000], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
+  const was = P.settings[key];
   P.settings[key] = clamp(v, lo, hi);
+  if (key === "fxThick" && P.kit) for (const e of P.kit) if (e.id !== "corner" || e.size.thick === was) e.size = { ...e.size, thick: P.settings.fxThick };
   if ((FEED_KEYS as readonly string[]).includes(key)) { P.settings.feedPreset = -1; $$("[data-preset-feed]").forEach((b) => b.setAttribute("aria-pressed", "false")); }
   else if ((BIT_KEYS as readonly string[]).includes(key) && P.settings.feedPreset >= 0) applyFeedPreset(P.settings.feedPreset, false);
   if (key === "widthMm" || key === "heightMm" || key === "marginMm") { sizeChanged(false); return; }
