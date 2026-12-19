@@ -1120,7 +1120,9 @@ function kitEntries(): KitEntry[] {
   }
   return P.kit;
 }
-const kitItems = (f: FixtureSettings): KitItem[] => kitEntries().filter((e) => e.count > 0).map((e) => ({ id: e.id, count: e.count, s: { ...f, ...e.size } }));
+/** An entry's size as cut: every part is the sheet thickness, except a corner stop made lower on purpose (for thin boards). */
+const sizeNow = (e: KitEntry, f: FixtureSettings): KitEntry["size"] => ({ ...e.size, thick: e.id === "corner" && (e.size.thick ?? f.thick) < f.thick ? e.size.thick : f.thick });
+const kitItems = (f: FixtureSettings): KitItem[] => kitEntries().filter((e) => e.count > 0).map((e) => ({ id: e.id, count: e.count, s: { ...f, ...sizeNow(e, f) } }));
 const sameSize = (a: KitEntry["size"], b: KitEntry["size"]) => Object.keys({ ...a, ...b }).every((k) => a[k as keyof typeof a] === b[k as keyof typeof b]);
 /** The kit is laid out within the work area, less a little room for clamping the sheet. */
 /** Where the kit can be cut: the machine's reach, 10 mm in from each side. */
@@ -1321,7 +1323,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
       const thicks = new Set(items.map((it) => it.s.thick)).size, fit = oneSheetPossible(f, items);
       const one = sheets.length <= 1 ? ""
         : oneSheet ? `<p class="hint"><button class="btn small" data-fxone>Stop searching</button> Looking for a one-sheet layout, up to ${Math.max(0, Math.ceil((oneSheet.until - Date.now()) / 1000))} s more.</p>`
-        : thicks > 1 ? `<p class="hint">The set uses ${thicks} sheet thicknesses (${[...new Set(items.map((it) => it.s.thick))].sort((a, b) => b - a).map((t) => `${fmt(t)} mm: ${[...new Set(items.filter((it) => it.s.thick === t).map((it) => PART_NAMES[it.id].toLowerCase() + "s"))].join(", ")}`).join("; ")}), so it needs at least ${thicks} sheets. <button class="btn small" data-fxsamethick>Make every part ${fmt(f.thick)} mm</button></p>`
+        : thicks > 1 ? `<p class="hint">The set uses ${thicks} sheet thicknesses (${[...new Set(items.map((it) => it.s.thick))].sort((a, b) => b - a).map((t) => `${fmt(t)} mm: ${[...new Set(items.filter((it) => it.s.thick === t).map((it) => PART_NAMES[it.id].toLowerCase() + "s"))].join(", ")}`).join("; ")}), so it needs at least ${thicks} sheets.</p>`
         : !fit.ok ? `<p class="hint">One sheet can't hold it: the parts need about ${Math.round(fit.need / 100)} cm², the work area has ${Math.round(fit.have / 100)} cm² inside the margins.</p>`
         : `<p class="hint"><button class="btn small" data-fxone>Search until it fits on one sheet</button> Keeps trying new layouts, up to 2 minutes.</p>`;
       return `<button class="figbtn wide" data-fig aria-label="Enlarge">${figSheets(sheets, items)}</button>
@@ -1372,7 +1374,7 @@ function renderFixing(): string {
     </div>`;
   const entries = kitEntries();
   const setList = entries.length
-    ? `<ul class="setlist">${entries.map((e) => `<li><span class="sl-name"><b>${PART_NAMES[e.id]}</b><span class="muted">${sizeLabel(e.id, e.size)}</span></span>
+    ? `<ul class="setlist">${entries.map((e) => `<li><span class="sl-name"><b>${PART_NAMES[e.id]}</b><span class="muted">${sizeLabel(e.id, sizeNow(e, fxSettings()))}</span></span>
         <span class="sl-n"><button class="btn small ghost" data-kitstep="${e.uid}:-1" aria-label="One fewer" ${e.count <= 1 ? "disabled" : ""}>−</button><input type="number" min="1" max="50" step="1" value="${e.count}" data-kitcount="${e.uid}" aria-label="How many" /><button class="btn small ghost" data-kitstep="${e.uid}:1" aria-label="One more">+</button></span>
         <button class="btn small ghost danger" data-kitdel="${e.uid}" aria-label="Remove from the set">✕</button></li>`).join("")}</ul>`
     : `<p class="muted">Nothing in the set yet: pick a size above and press <b>Add to set</b>.</p>`;
@@ -2750,12 +2752,6 @@ function bindPanel() {
     if (nc) { const b = t.closest<HTMLButtonElement>("[data-nc]")!; if (!stopIfBusy(b)) downloadGcode(nc, b); return; }
     const fxp = t.closest<HTMLElement>("[data-fx]")?.dataset.fx as PartId | undefined;
     if (fxp) { downloadFixture(fxp, t.closest<HTMLButtonElement>("[data-fx]")!); return; }
-    if (t.closest("[data-fxsamethick]")) {
-      const th = P.settings.fxThick;
-      for (const e of kitEntries()) e.size = { ...e.size, thick: th };
-      touch(false); renderPanel(); toast(`Every part in the set is ${fmt(th)} mm now`);
-      return;
-    }
     if (t.closest("[data-fxone]")) {
       if (oneSheet) { oneSheet = null; nestWorker?.terminate(); nestWorker = null; if (nest) nest.running = false; }
       else { oneSheet = { until: Date.now() + 120000 }; startNest(6000); }
@@ -2766,7 +2762,7 @@ function bindPanel() {
     const fxa = t.closest<HTMLElement>("[data-fxadd]")?.dataset.fxadd as PartId | undefined;
     if (fxa) {
       const size = sizeOf(fxa, fxSettings()), list = kitEntries();
-      const same = list.find((e) => e.id === fxa && sameSize(e.size, size));
+      const same = list.find((e) => e.id === fxa && sameSize(sizeNow(e, fxSettings()), sizeNow({ uid: "", id: fxa, size, count: 1 }, fxSettings())));
       if (same) same.count++; else list.push({ uid: newUid(), id: fxa, size, count: 1 });
       touch(false); renderPanel();
       toast(`${PART_NAMES[fxa]} (${sizeLabel(fxa, size)}) added to the set`);
@@ -2798,7 +2794,7 @@ function bindPanel() {
     const thinStop = t.closest<HTMLElement>("[data-fxthin]")?.dataset.fxthin;
     if (thinStop) {
       const size = { ...sizeOf("corner", fxSettings()), thick: Number(thinStop) }, list = kitEntries();
-      const same = list.find((e) => e.id === "corner" && sameSize(e.size, size));
+      const same = list.find((e) => e.id === "corner" && sameSize(sizeNow(e, fxSettings()), sizeNow({ uid: "", id: "corner", size, count: 1 }, fxSettings())));
       if (!same) list.push({ uid: newUid(), id: "corner", size, count: 1 });
       touch(false); renderPanel();
       toast(`A ${thinStop} mm corner stop is in the set`);
@@ -3150,9 +3146,7 @@ function setSetting(key: NumericSetting, v: number) {
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxStock: [0, 1], fxStockW: [50, 5000], fxStockH: [50, 5000], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
-  const was = P.settings[key];
   P.settings[key] = clamp(v, lo, hi);
-  if (key === "fxThick" && P.kit) for (const e of P.kit) if (e.id !== "corner" || e.size.thick === was) e.size = { ...e.size, thick: P.settings.fxThick };
   if ((FEED_KEYS as readonly string[]).includes(key)) { P.settings.feedPreset = -1; $$("[data-preset-feed]").forEach((b) => b.setAttribute("aria-pressed", "false")); }
   else if ((BIT_KEYS as readonly string[]).includes(key) && P.settings.feedPreset >= 0) applyFeedPreset(P.settings.feedPreset, false);
   if (key === "widthMm" || key === "heightMm" || key === "marginMm") { sizeChanged(false); return; }
