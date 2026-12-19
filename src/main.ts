@@ -1128,8 +1128,16 @@ const kitReach = () => [Math.max(100, P.settings.machineX - 20), Math.max(100, P
 /** The sheet the kit is laid out on: the user's own sheet (as much of it as the machine reaches), or as big as the machine reaches. */
 const kitArea = () => {
   const s = P.settings, [mw, mh] = kitReach();
-  return s.fxStock ? [Math.min(s.fxStockW, mw), Math.min(s.fxStockH, mh)] as const : [mw, mh] as const;
+  if (!s.fxStock) return [mw, mh] as const;
+  const t = sheetTurned();
+  return t ? [Math.min(s.fxStockH, mw), Math.min(s.fxStockW, mh)] as const : [Math.min(s.fxStockW, mw), Math.min(s.fxStockH, mh)] as const;
 };
+/** Lay the user's sheet a quarter turned (long side along the other axis) when more of it is then within reach. */
+function sheetTurned(): boolean {
+  const s = P.settings, [mw, mh] = kitReach();
+  const asIs = Math.min(s.fxStockW, mw) * Math.min(s.fxStockH, mh), turned = Math.min(s.fxStockH, mw) * Math.min(s.fxStockW, mh);
+  return turned > asIs + 1;
+}
 /** With the user's own sheet, every sheet is drawn and zeroed at its real size. */
 const ownSheets = (sheets: Sheet[]) => P.settings.fxStock ? sheets.map((sh) => ({ ...sh, w: Math.max(sh.w, kitArea()[0]), h: Math.max(sh.h, kitArea()[1]) })) : sheets;
 
@@ -1183,7 +1191,8 @@ function fxWarnings(): string[] {
   const f = fxSettings(), b = BOLTS[f.bolt], w: string[] = [...collisionWarnings()];
   if (P.settings.fxStock) {
     const s = P.settings, [rw, rh] = kitReach(), [aw, ah] = kitArea();
-    if (s.fxStockW > rw || s.fxStockH > rh) w.push(`Your sheet (${fmt(s.fxStockW, 0)} × ${fmt(s.fxStockH, 0)} mm) is bigger than the machine reaches (${fmt(rw, 0)} × ${fmt(rh, 0)} mm, the work area in step 3 less 10 mm each side): the parts are laid out on the ${fmt(aw, 0)} × ${fmt(ah, 0)} mm of it at the zero corner.`);
+    const tw = sheetTurned() ? s.fxStockH : s.fxStockW, th = sheetTurned() ? s.fxStockW : s.fxStockH;
+    if (tw > rw || th > rh) w.push(`Your machine reaches ${fmt(rw, 0)} × ${fmt(rh, 0)} mm (the work area in step 3, ${fmt(s.machineX, 0)} × ${fmt(s.machineY, 0)} mm, less 10 mm each side), so only ${fmt(aw, 0)} × ${fmt(ah, 0)} mm of your ${fmt(s.fxStockW, 0)} × ${fmt(s.fxStockH, 0)} mm sheet can be cut${sheetTurned() ? `, laid with its ${fmt(s.fxStockH, 0)} mm side along X` : ""}; parts that don't fit there go on a second sheet. If your machine reaches further, correct the work area in step 3.`);
     const mg = Math.max(f.tool + 5, f.border), big = kitItems(f).filter((it) => {
       const d = partDefs(it.s, it.s.tool / 2)[it.id], pw = d.x1 - d.x0, ph = d.y1 - d.y0;
       return !((pw <= aw - 2 * mg && ph <= ah - 2 * mg) || (ph <= aw - 2 * mg && pw <= ah - 2 * mg));
@@ -1319,7 +1328,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
         <p class="hint nest-status">${status}</p>
         ${one}
         <p class="kp-files"><button class="btn small" data-s3kit>▶ Show it in 3D</button><button class="btn primary small" data-fxset ${nest?.running ? "disabled" : ""}>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
-        <p class="hint">${P.settings.fxStock ? (sheets.length > 1 ? `Your ${fmt(P.settings.fxStockW, 0)} × ${fmt(P.settings.fxStockH, 0)} mm sheet holds part of the set: cut ${sheets.length} sheets of that size (or bigger), one file each.` : `Fits your ${fmt(P.settings.fxStockW, 0)} × ${fmt(P.settings.fxStockH, 0)} mm sheet.`) : sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
+        <p class="hint">${P.settings.fxStock ? (sheets.length > 1 ? `Your ${fmt(P.settings.fxStockW, 0)} × ${fmt(P.settings.fxStockH, 0)} mm sheet holds part of the set: cut ${sheets.length} sheets of that size (or bigger), one file each.` : `Fits your ${fmt(P.settings.fxStockW, 0)} × ${fmt(P.settings.fxStockH, 0)} mm sheet.`) + (sheetTurned() ? ` Lay the sheet turned: its ${fmt(P.settings.fxStockH, 0)} mm side along X (left to right), as drawn.` : "") : sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
     })(),
     info: `<dt>Bolts to buy</dt><dd>${boltCount(items)} × ${boltLength(f)}</dd>
       <dt>Bolt holes</dt><dd>⌀ ${fmt(BOLTS[f.bolt].clear)} mm through</dd>
