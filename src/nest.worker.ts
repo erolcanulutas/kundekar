@@ -4,7 +4,7 @@ import { nestKit } from "./core/nest";
 import type { FixtureSettings, KitItem, Sheet } from "./core/fixtures";
 
 export interface NestRequest { id: number; items: KitItem[]; s: FixtureSettings; maxW: number; maxH: number; budgetMs: number; seed: number }
-export interface NestResponse { id: number; sheets: Sheet[]; tries: number; area: number; done: boolean }
+export interface NestResponse { id: number; sheets: Sheet[]; tries: number; area: number; score: number; done: boolean }
 
 self.onmessage = (e: MessageEvent<NestRequest>) => {
   const q = e.data;

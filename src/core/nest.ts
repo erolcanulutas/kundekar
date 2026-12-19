@@ -73,7 +73,23 @@ class Grid {
   }
 }
 
-export interface NestResult { sheets: Sheet[]; tries: number; area: number }
+export interface NestResult { sheets: Sheet[]; tries: number; area: number; score: number }
+
+/**
+ * How good a layout is, lower is better: fewest sheets; then as little as possible on the extra
+ * sheets of each thickness (the first sheet of a thickness is cut anyway, the others are what it
+ * costs to be short of room); then the least sheet in all.
+ */
+export function layoutScore(sheets: Sheet[]): number {
+  let extra = 0, total = 0;
+  const seen = new Set<number>();
+  for (const sh of sheets) {
+    total += sh.w * sh.h;
+    if (seen.has(sh.thick)) extra += sh.w * sh.h + 1e5 * sh.parts.length; // fewer parts there first, then less room
+    seen.add(sh.thick);
+  }
+  return sheets.length * 1e15 + extra * 1e4 + total;
+}
 
 /** A seeded random number generator, so a layout can be repeated. */
 function rng(seed: number) {
@@ -150,7 +166,8 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
       }
       total += sh.w * sh.h;
     }
-    return { sheets, score: sheets.length * 1e9 + total };
+    void total;
+    return { sheets, score: layoutScore(sheets) };
   };
 
   const t0 = performance.now();
@@ -161,7 +178,7 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
     tries++;
     if (r && (!best || r.score < best.score - 1e-6)) {
       best = r;
-      onBetter?.({ sheets: r.sheets, tries, area: r.sheets.reduce((a, sh) => a + sh.w * sh.h, 0) });
+      onBetter?.({ sheets: r.sheets, tries, area: r.sheets.reduce((a, sh) => a + sh.w * sh.h, 0), score: r.score });
     }
   };
   // first: biggest parts first, every turn allowed
@@ -179,7 +196,7 @@ export function nestKit(items: KitItem[], s: FixtureSettings, maxW: number, maxH
     consider(layout(order, (_id, k) => (pick[k].length ? pick[k] : ROTS)));
   }
   const b = best as { sheets: Sheet[]; score: number } | null;
-  return { sheets: b?.sheets ?? [], tries, area: b ? b.sheets.reduce((a, sh) => a + sh.w * sh.h, 0) : 0 };
+  return { sheets: b?.sheets ?? [], tries, area: b ? b.sheets.reduce((a, sh) => a + sh.w * sh.h, 0) : 0, score: b?.score ?? Infinity };
 }
 
 export type { Placement };

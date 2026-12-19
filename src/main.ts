@@ -1262,7 +1262,7 @@ const fig = (svg: string, cap: string) => `<li><button class="figbtn" data-fig a
 
 let nestWorker: Worker | null = null;
 let nestSeq = 0;
-let nest: { key: string; sheets: Sheet[]; tries: number; area: number; running: boolean } | null = null;
+let nest: { key: string; sheets: Sheet[]; tries: number; area: number; score: number; running: boolean } | null = null;
 let oneSheet: { until: number } | null = null; // searching until the set fits on one sheet
 
 /**
@@ -1296,13 +1296,14 @@ function startNest(budgetMs: number) {
   nestWorker?.terminate();
   nestWorker = new NestWorker();
   const id = ++nestSeq, prev = nest?.key === key ? nest : null;
-  nest = { key, sheets: prev?.sheets ?? [], tries: prev?.tries ?? 0, area: prev?.area ?? Infinity, running: true };
+  nest = { key, sheets: prev?.sheets ?? [], tries: prev?.tries ?? 0, area: prev?.area ?? Infinity, score: prev?.score ?? Infinity, running: true };
   const baseTries = nest.tries;
   nestWorker.onmessage = (e: MessageEvent<NestResponse>) => {
     const r = e.data;
     if (r.id !== nestSeq || !nest || nest.key !== key) return;
-    const better = r.sheets.length && (!nest.sheets.length || r.sheets.length < nest.sheets.length || (r.sheets.length === nest.sheets.length && r.area < nest.area - 1e-6));
-    if (better) { nest.sheets = r.sheets; nest.area = r.area; }
+    // a new search never replaces a better layout already found
+    const better = r.sheets.length && (!nest.sheets.length || r.score < nest.score - 1e-6);
+    if (better) { nest.sheets = r.sheets; nest.area = r.area; nest.score = r.score; }
     nest.tries = baseTries + r.tries;
     if (r.done) {
       nest.running = false; nestWorker?.terminate(); nestWorker = null;
