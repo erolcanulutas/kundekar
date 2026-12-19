@@ -1017,7 +1017,7 @@ function renderRounds(): string {
            <button class="btn small ghost" data-dl="plug:${i}:${p.wood}">SVG</button></p>${howto(pk, [
              w.thickness < THIN_MM
                ? [figTape("press", w.color), `Tape the ${fmt(w.thickness)} mm ${esc(w.name)} board into the ${fmt(plugStop(w.thickness).thick)} mm corner stop: blue tape and CA (step 6, Thin boards), no clamps. Along the stop's two edges the cutter stays above the stop and leaves a thin strip, low enough to clear the base when you glue.${plugStop(w.thickness).inSet ? "" : ` The set has no corner stop this low yet: add a ${fmt(plugStop(w.thickness).thick)} mm one in step 6.`}`]
-               : [figTape("carpet", w.color), `Tape the ${esc(w.name)} board down anywhere on the spoilboard, carpet tape or blue tape and CA. ${cutsOut() ? "The files only work round the plug, so the board can be bigger than it needs to be; keep the corner stop and clamps away from the plug." : "No corner stop or clamps at its edges: the clearing pass runs right to them."} Where the plug sits doesn't matter, it finds its own way into the pocket.`],
+               : [figTape("carpet", w.color), `Tape the ${esc(w.name)} board down anywhere on the spoilboard, thin double-sided tape or blue tape and CA. ${cutsOut() ? "The files only work round the plug, so the board can be bigger than it needs to be; keep the corner stop and clamps away from the plug." : "No corner stop or clamps at its edges: the clearing pass runs right to them."} Where the plug sits doesn't matter, it finds its own way into the pocket.`],
              ...(s.millOn ? [[figZero("end", "Z = 0", "X0 Y0 on its corner", w.color), `${fmt(s.millDia, 1)} mm end mill: zero X/Y on the plug board's own bottom-left corner, Z on its top. Run the clear file.`] as [string, string]] : []),
              [figZero("v", "Z = 0", s.millOn ? null : "X0 Y0 on its corner", w.color), `${s.vAngle}° V-bit${s.millOn ? ": keep X/Y, touch the top again, Z = 0" : ": zero X/Y on the plug board's corner, Z on its top"}. Run the V-carve file.`],
              [figThumb(p.loops, p.w, p.h, "#b9a98d", w.color), "The plug stands up, already mirrored."],
@@ -1123,7 +1123,15 @@ function kitEntries(): KitEntry[] {
 const kitItems = (f: FixtureSettings): KitItem[] => kitEntries().filter((e) => e.count > 0).map((e) => ({ id: e.id, count: e.count, s: { ...f, ...e.size } }));
 const sameSize = (a: KitEntry["size"], b: KitEntry["size"]) => Object.keys({ ...a, ...b }).every((k) => a[k as keyof typeof a] === b[k as keyof typeof b]);
 /** The kit is laid out within the work area, less a little room for clamping the sheet. */
-const kitArea = () => [Math.max(100, P.settings.machineX - 20), Math.max(100, P.settings.machineY - 20)] as const;
+/** Where the kit can be cut: the machine's reach, 10 mm in from each side. */
+const kitReach = () => [Math.max(100, P.settings.machineX - 20), Math.max(100, P.settings.machineY - 20)] as const;
+/** The sheet the kit is laid out on: the user's own sheet (as much of it as the machine reaches), or as big as the machine reaches. */
+const kitArea = () => {
+  const s = P.settings, [mw, mh] = kitReach();
+  return s.fxStock ? [Math.min(s.fxStockW, mw), Math.min(s.fxStockH, mh)] as const : [mw, mh] as const;
+};
+/** With the user's own sheet, every sheet is drawn and zeroed at its real size. */
+const ownSheets = (sheets: Sheet[]) => P.settings.fxStock ? sheets.map((sh) => ({ ...sh, w: Math.max(sh.w, kitArea()[0]), h: Math.max(sh.h, kitArea()[1]) })) : sheets;
 
 /** Below this, edge clamps bow a board: hold it down with tape instead. */
 const THIN_MM = 6;
@@ -1173,6 +1181,15 @@ function collisionWarnings(): string[] {
 
 function fxWarnings(): string[] {
   const f = fxSettings(), b = BOLTS[f.bolt], w: string[] = [...collisionWarnings()];
+  if (P.settings.fxStock) {
+    const s = P.settings, [rw, rh] = kitReach(), [aw, ah] = kitArea();
+    if (s.fxStockW > rw || s.fxStockH > rh) w.push(`Your sheet (${fmt(s.fxStockW, 0)} × ${fmt(s.fxStockH, 0)} mm) is bigger than the machine reaches (${fmt(rw, 0)} × ${fmt(rh, 0)} mm, the work area in step 3 less 10 mm each side): the parts are laid out on the ${fmt(aw, 0)} × ${fmt(ah, 0)} mm of it at the zero corner.`);
+    const mg = Math.max(f.tool + 5, f.border), big = kitItems(f).filter((it) => {
+      const d = partDefs(it.s, it.s.tool / 2)[it.id], pw = d.x1 - d.x0, ph = d.y1 - d.y0;
+      return !((pw <= aw - 2 * mg && ph <= ah - 2 * mg) || (ph <= aw - 2 * mg && pw <= ah - 2 * mg));
+    });
+    if (big.length) w.push(`Too big for your sheet, even turned: ${[...new Set(big.map((it) => PART_NAMES[it.id]))].join(", ")}. With ${fmt(mg, 0)} mm kept clear round the edge, the sheet needs to be bigger, or make the part smaller.`);
+  }
   if (f.tool > b.clear - 0.3) w.push(`A ${fmt(f.tool)} mm cutter can't cut the ${fmt(b.clear)} mm bolt holes. Use a smaller end mill.`);
   const thinnest = Math.min(P.base.thickness, ...P.tones.map((t) => t.thickness));
   const over = f.thick - thinnest;
@@ -1269,8 +1286,8 @@ function startNest(budgetMs: number) {
 function kitSheets(f: FixtureSettings): { sheets: Sheet[]; searched: boolean } {
   const items = kitItems(f), [mw, mh] = kitArea(), key = nestKey(f, items, mw, mh);
   if (nest?.key !== key) { nest = null; setTimeout(() => { if (!nest && P.step === "fixing") startNest(2500); }, 0); }
-  if (nest?.key === key && nest.sheets.length) return { sheets: nest.sheets, searched: true };
-  return { sheets: packKit(items, f, mw, mh), searched: false };
+  if (nest?.key === key && nest.sheets.length) return { sheets: ownSheets(nest.sheets), searched: true };
+  return { sheets: ownSheets(packKit(items, f, mw, mh)), searched: false };
 }
 
 function boltCount(items: KitItem[]) { return items.reduce((a, it) => a + it.count * (it.id === "corner" ? 3 : it.id === "side" ? 2 : 1), 0); }
@@ -1302,7 +1319,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
         <p class="hint nest-status">${status}</p>
         ${one}
         <p class="kp-files"><button class="btn small" data-s3kit>▶ Show it in 3D</button><button class="btn primary small" data-fxset ${nest?.running ? "disabled" : ""}>↓ Whole set: ${n} part${n > 1 ? "s" : ""}, ${sheets.length > 1 ? `${sheets.length} sheets (one file each)` : "one G-code"}</button></p>
-        <p class="hint">${sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
+        <p class="hint">${P.settings.fxStock ? (sheets.length > 1 ? `Your ${fmt(P.settings.fxStockW, 0)} × ${fmt(P.settings.fxStockH, 0)} mm sheet holds part of the set: cut ${sheets.length} sheets of that size (or bigger), one file each.` : `Fits your ${fmt(P.settings.fxStockW, 0)} × ${fmt(P.settings.fxStockH, 0)} mm sheet.`) : sheets.length > 1 ? `Your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, step 3) is too small for one sheet, so the set is split.` : `Fits your work area (${fmt(P.settings.machineX, 0)} × ${fmt(P.settings.machineY, 0)} mm, set in step 3).`}</p>`;
     })(),
     info: `<dt>Bolts to buy</dt><dd>${boltCount(items)} × ${boltLength(f)}</dd>
       <dt>Bolt holes</dt><dd>⌀ ${fmt(BOLTS[f.bolt].clear)} mm through</dd>
@@ -1320,7 +1337,7 @@ function fixingLive(): { kit: string; steps: string; info: string; warns: string
       taped
         ? fig(figTape("press", P.base.color), `The corner stop is ${fmt(holdFor(P.base.thickness).corner)} mm, lower than the clamps could press against, so the board is taped instead: blue tape and CA (section 3), pushed into the corner and pressed 30 s. No side stops or clamps.`)
         : fig(figSetup({ ...base, stage: 3 }, f, hi), "Bolt the side stops in line with the corner stop. Put each clamp on the hole drawn."
-        + (items.some((x) => x.id === "cam") ? " Cam clamp: turn it by the handle until the round lobe presses the board, then tighten the bolt." : "")
+        + (items.some((x) => x.id === "cam") ? " Cam clamp: turn it by the handle until the round lobe presses the board, hold it there and tighten the bolt hard. The tight bolt is what holds it: the round lobe doesn't lock by itself, so a loose bolt lets it turn back. Where you want the firmest hold, use a lever clamp." : "")
         + (items.some((x) => x.id === "lever") ? " Lever clamp: slide it until the nose touches the board, swing it toward square so it presses, then tighten." : "")),
       fig(figZero("end", "Z = 0", P.settings.zeroMode ? "X/Y from the file" : "X0 Y0 on the corner", P.base.color), (P.settings.zeroMode ? `X0 Y0 is the corner stop offset (step 3: X ${fmt(P.settings.zeroX, 2)}, Y ${fmt(P.settings.zeroY, 2)}): the files set it themselves, so home the machine first.` : "Zero X and Y on the stop's inner corner, which is the board's corner.") + " Touch the top for Z. The Rounds step tells you the Z to type after each bit change."),
       fig(figSetup({ ...base, stage: 4 }, f, hi), "Every round the base goes back into this corner the same way, so the files line up. Plug boards don't need the corner: they are taped down anywhere (section 3)."),
@@ -1361,7 +1378,7 @@ function renderFixing(): string {
         <span class="hint">Each bolt sits in a flat-bottomed pocket, sunk below the top. With a washer the pocket is wider (⌀${fmt(BOLTS[s.fxBolt].washer + 1)} instead of ⌀${fmt(BOLTS[s.fxBolt].head + 1)} mm) and ${fmt(BOLTS[s.fxBolt].washerT)} mm deeper; the washer spreads the load so the head doesn't dig into soft plywood.</span></div>
       ${part("corner", "Corner stop", "The board's corner sits in it. One per machine.", numField("fxCornerLen", "Arm length", "From the inner corner.", 40, 400, 5))}
       ${part("side", "Side stop", "Extends the corner's faces along long boards.", numField("fxSideLen", "Length", "", 50, 600, 5))}
-      ${part("cam", "Cam clamp", "Round lobe, curved handle: turn it until the lobe presses the board, then tighten.",
+      ${part("cam", "Cam clamp", "Round lobe, curved handle: turn it until the lobe presses the board, hold it and tighten the bolt hard. Reaches the board from any hole; the tight bolt does the holding, so it never stays put on its own.",
         numField("fxCamDia", "Lobe diameter", "Bigger lobes reach further from a hole.", 40, 160, 1) + numField("fxCamHandle", "Handle length", "Beyond the lobe.", 30, 200, 5))}
       ${part("lever", "Lever clamp", "Slot and round nose: slide it to the board, swing it to wedge, then tighten.", numField("fxLeverLen", "Length", "", 80, 400, 5))}
       <details class="more"><summary>Cutter for the kit</summary>
@@ -1380,6 +1397,10 @@ function renderFixing(): string {
             ? "Bolt big washers (M6 × 30 mm) into the spoilboard holes just outside the sheet so they overlap its edge by about 10 mm, or screw through its edge into the spoilboard. The parts are laid out 25 mm in from every edge, clear of them."
             : "Blue painter's tape on the spoilboard and on the sheet's back (face down on the bench), CA dots spread evenly over the spoilboard tape, then flip the sheet over onto it and press 30 s. Nothing at the edges, so the parts can sit close to them. Lift the sheet with a putty knife afterwards."}
             Zero X0 Y0 on the sheet's bottom-left corner and Z0 on its top.</span></div>
+        <div class="field"><label>Sheet size</label><span class="seg" role="group" aria-label="Sheet size">
+          <button data-fxstock="0" aria-pressed="${!s.fxStock}">Fit to the parts</button><button data-fxstock="1" aria-pressed="${!!s.fxStock}">My own sheet</button></span>
+          <span class="hint">${s.fxStock ? "The parts are laid out on your sheet; whatever doesn't fit goes on a second sheet of the same size." : "The parts are packed as tight as they go; the drawing below gives the sheet size to cut."}</span></div>
+        ${s.fxStock ? numField("fxStockW", "Sheet width", "Left to right on the machine (X).", 50, 5000, 1) + numField("fxStockH", "Sheet depth", "Front to back (Y).", 50, 5000, 1) : ""}
         <div data-live="fxsheet"></div></div>
       <p class="muted" style="font-size:12.5px;margin:8px 0 0">Each file cuts its parts from one sheet: zero X0 Y0 on the sheet's bottom-left corner, Z0 on its top. It cuts 0.2 mm into what is underneath; small tabs hold the parts until the end. Cut the tabs, sand them flush, and keep the kit with your machine.</p>
       <div data-live="fxwarns"></div>
@@ -1403,7 +1424,7 @@ function renderFixing(): string {
             ${fig(figTape("ca", c), "Thin CA (super glue) in small dots spread evenly over the whole spoilboard tape, a few mm in from its edges, so every part of the board is held.")}
             ${fig(figTape("press", c), "Push the board into the corner stop and press 30 s. A puff of activator sets it at once.")}
             ${fig(figTape("lift", c), "When the files are done, slide a putty knife under the board, lift, and peel both tapes off.")}
-            ${fig(figTape("carpet", c), "Or use double-sided carpet tape instead: strips under the whole board, press hard. Quicker, a little less rigid.")}
+            ${fig(figTape("carpet", c), "Or use thin double-sided tape instead: strips under the whole board, press hard. Quicker, a little less rigid.")}
           </ol>
           <p><b>Thin plug boards</b> are taped into the low corner stop too. The pass that clears around the plug runs to the board's edges; along the stop's two edges it stays above the stop and leaves a thin strip, which still has to clear the base when the plug is glued. That is why the stop must be at most ${low} mm here: board thickness, less the plug's start depth (${fmt(P.settings.pocketDepth - P.settings.glueGap)} mm), less 0.4 mm. Plug boards from thicker stock are taped down anywhere, away from stops and clamps.</p>
           <p><b>The low corner stop</b>: ${low} mm sheet or less, for thin plug boards and thin base boards alike. Its bolt heads stand proud, so keep the bit away from them.${hasLow ? " The set already has one." : ` <button class="btn small" data-fxthin="${low}">+ Add a ${low} mm corner stop to the set</button>`}</p></div>`;
@@ -2770,6 +2791,8 @@ function bindPanel() {
     }
     const fxh = t.closest<HTMLElement>("[data-fxhold]")?.dataset.fxhold;
     if (fxh !== undefined) { P.settings.fxHold = Number(fxh); touch(false); renderPanel(); return; }
+    const fxst = t.closest<HTMLElement>("[data-fxstock]")?.dataset.fxstock;
+    if (fxst !== undefined) { P.settings.fxStock = Number(fxst); touch(false); renderPanel(); return; }
     const fxw = t.closest<HTMLElement>("[data-fxwasher]")?.dataset.fxwasher;
     if (fxw !== undefined) { P.settings.fxWasher = Number(fxw); touch(false); renderPanel(); return; }
     const fxz = t.closest<HTMLElement>("[data-fxsize]")?.dataset.fxsize;
@@ -3109,7 +3132,7 @@ function setSetting(key: NumericSetting, v: number) {
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     imgRot: [-180, 180], surfZero: [0, 1], bigStock: [0, 1], stockW: [20, 5000], stockH: [20, 5000], pieceX: [0, 2000], pieceY: [0, 2000], cutShape: [0, 2], cutRadius: [0, 500], cutBand: [1, 50], toolChange: [0, 2], toolLen: [0, 2], tMill: [0, 999], tV: [0, 999], tSurf: [0, 999], tKit: [0, 999], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
     fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
-    fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
+    fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxStock: [0, 1], fxStockW: [50, 5000], fxStockH: [50, 5000], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
   P.settings[key] = clamp(v, lo, hi);

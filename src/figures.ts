@@ -406,7 +406,7 @@ export function figSection(kind: SectionKind, baseColor: string, plugColor: stri
     g += `<rect x="4" y="-40" width="10" height="34" fill="${TURQ_S}" stroke="${TURQ}" stroke-width="0.6"/>`;
     g += arrow(60, 58, 60, 40, 1.2);
     g += text(66, 50, "press 30 s", 5.5, `fill="${INK}" class="figlabel"`);
-    g += text(66, 42, "blue tape + CA, or carpet tape", 5, `fill="${INK3}" class="figlabel"`);
+    g += text(66, 42, "blue tape + CA, or thin double-sided tape", 5, `fill="${INK3}" class="figlabel"`);
     return g + "</svg>";
   }
   // base with a V pocket (top at y = 30)
@@ -493,7 +493,7 @@ export function figTape(step: TapeStep, boardColor: string): string {
     g += label(60, 50, "putty knife under the board, then peel the tape", "middle");
   } else {
     g += `<rect x="16" y="-26" width="90" height="4" fill="#e9e4d8" stroke="${INK3}" stroke-width="0.4" stroke-dasharray="2 1"/>` + board(30.4).replace(new RegExp(BLUE, "g"), "#e9e4d8");
-    g += arrow(60, 60, 60, 42, 1.2) + label(66, 52, "double-sided carpet tape, press hard");
+    g += arrow(60, 60, 60, 42, 1.2) + label(66, 52, "thin double-sided tape, press hard");
   }
   return g + "</svg>";
 }

@@ -651,7 +651,7 @@ export function createViewer(host: HTMLElement): Viewer {
     });
     if (!s.thin && others.length) {
       steps.push({
-        title: "Stops and clamps", caption: "Bolt the side stops in line with the corner stop. Turn each cam clamp until its lobe presses the board, or slide each lever clamp in and swing it; then tighten.", dur: 3.4,
+        title: "Stops and clamps", caption: "Bolt the side stops in line with the corner stop. Turn each cam clamp until its lobe presses the board and hold it, or slide each lever clamp in and swing it; then tighten the bolts hard: they do the holding.", dur: 3.4,
         run: (p) => {
           others.forEach((o, k) => {
             const q = seg(p, (k / others.length) * 0.6, (k / others.length) * 0.6 + 0.4);
