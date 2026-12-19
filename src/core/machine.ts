@@ -104,6 +104,13 @@ export interface MachineSettings {
 
 export type NumericSetting = { [K in keyof MachineSettings]: MachineSettings[K] extends number ? K : never }[keyof MachineSettings];
 
+/** Settings that belong to one artwork: its size and placement, how its image is simplified, and its board. Everything else is the workshop's (machine, bits, feeds, depths, kit) and is shared by every project. */
+export const PROJECT_KEYS: readonly (keyof MachineSettings)[] = ["widthMm", "heightMm", "marginMm", "sizeMode", "fit", "imgX", "imgY", "imgWidthMm", "imgRot", "minLineMm", "colorWeight", "toneCount", "smoothing", "bigStock", "stockW", "stockH", "pieceX", "pieceY", "cutShape", "cutRadius", "cutBand"];
+/** The workshop part of a project's settings. */
+export function shopPart(s: MachineSettings): Partial<MachineSettings> {
+  return Object.fromEntries(Object.entries(s).filter(([k]) => !(PROJECT_KEYS as readonly string[]).includes(k))) as Partial<MachineSettings>;
+}
+
 export const DEFAULT_SETTINGS: MachineSettings = {
   widthMm: 297,
   heightMm: 210,

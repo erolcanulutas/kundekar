@@ -6,7 +6,7 @@ import type { KitEntry } from "./core/fixtures";
 
 /** A lasso on the image (u,v pairs in 0..1 of the image) that keeps or cuts part of the mask. */
 export interface MaskFix { mode: "keep" | "cut"; pts: number[] }
-import { DEFAULT_SETTINGS, type MachineSettings } from "./core/machine";
+import { DEFAULT_SETTINGS, shopPart, type MachineSettings } from "./core/machine";
 import { newUid, WOOD_KITS, woodsFromKit, type Wood } from "./core/woods";
 
 export const FILE_VERSION = 1;
@@ -67,6 +67,13 @@ export const store = {
   get: (id: string) => tx<Project | undefined>("readonly", (s) => s.get(id)),
   put: (p: Project) => tx("readwrite", (s) => s.put(p)),
   remove: (id: string) => tx("readwrite", (s) => s.delete(id)),
+};
+
+/** The workshop (machine, bits, feeds, depths, the kit): kept in this browser and used by every project, new or old. */
+const SHOP = "kundekar.shop";
+export const shopProfile = {
+  get: (): { settings: Partial<MachineSettings>; kit?: KitEntry[] } | null => { try { return JSON.parse(localStorage.getItem(SHOP) ?? "null"); } catch { return null; } },
+  set: (settings: MachineSettings, kit?: KitEntry[]) => { try { localStorage.setItem(SHOP, JSON.stringify({ settings: shopPart(settings), kit })); } catch { /* storage full or blocked */ } },
 };
 
 const LAST = "kundekar.lastProject";

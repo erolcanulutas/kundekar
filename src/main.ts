@@ -13,7 +13,7 @@ import {
   MAX_TONES, newUid, presetById, TONE_THICKNESS, WOOD_KITS, WOOD_PRESETS, woodFromPreset, woodsFromKit, type Wood,
 } from "./core/woods";
 import {
-  exportProject, fileName, importProject, lastProjectId, newProject, store, type Project,
+  exportProject, fileName, importProject, lastProjectId, newProject, shopProfile, store, type Project,
 } from "./project";
 import ProcessWorker from "./worker?worker";
 import GcodeWorker from "./gcode.worker?worker";
@@ -205,6 +205,8 @@ function touch(reprocess: boolean) {
 }
 
 async function save() {
+  clearTimeout(saveTimer);
+  shopProfile.set(P.settings, P.kit);
   await store.put(P);
   lastProjectId.set(P.id);
   const s = $(".saved");
@@ -217,6 +219,10 @@ async function save() {
 async function loadProject(p: Project) {
   P = p;
   P.settings = { ...DEFAULT_SETTINGS, ...p.settings }; // projects saved before a setting existed
+  // the workshop is the same for every project: its latest settings and kit (the first time, they come from this project)
+  const shop = shopProfile.get();
+  if (shop) { Object.assign(P.settings, shop.settings); if (shop.kit) P.kit = shop.kit; }
+  else shopProfile.set(P.settings, P.kit);
   const old = p.settings as Partial<typeof P.settings> & { simplify?: number; zeroHoleX?: number; zeroHoleY?: number };
   for (const k of Object.keys(P.done ?? {})) {
     const m = k.match(/^r(\d+):pocket$/);
@@ -681,7 +687,7 @@ function renderMachine(): string {
       ${numField("safeZ", "Safe height", "Rapid moves above the work and clamps.", 1, 100, 1)}
       <div class="field"><label>G-code files</label><span class="seg" role="group" aria-label="G-code flavour">
         <button data-flavor="mach3" aria-pressed="${s.flavor === "mach3"}">Mach3 (.tap)</button><button data-flavor="generic" aria-pressed="${s.flavor === "generic"}">Generic (.nc)</button></span>
-        <span class="hint">Metric, absolute, one tool per file, no tool changes. Generic suits GRBL and most controllers.</span></div>
+        <span class="hint">Metric, absolute. Generic suits GRBL and most controllers. Tool changes are set at the bottom of this page.</span></div>
       <div class="field"><label>X0 Y0</label>
         <span class="seg" role="group" aria-label="How X0 Y0 is found"><button data-zero="0" aria-pressed="${!s.zeroMode}">Touch off on the corner</button><button data-zero="1" aria-pressed="${!!s.zeroMode}">Corner stop offset</button></span>
         <span class="hint">${s.zeroMode
@@ -3221,6 +3227,11 @@ async function importFromDrop(f: File) {
 }
 
 // ---------------------------------------------------------------- boot
+
+// leaving or reloading the page: save what is still waiting for the autosave
+const flushSave = () => { if (saveTimer !== undefined && $(".saved.dirty")) { shopProfile.set(P.settings, P.kit); save().catch(() => {}); } };
+window.addEventListener("pagehide", flushSave);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushSave(); });
 
 const app = document.getElementById("app")!;
 
