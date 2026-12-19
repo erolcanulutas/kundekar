@@ -84,6 +84,7 @@ export interface MachineSettings {
   fxFeed: number;
   fxPlunge: number;
   fxStepdown: number;
+  fxStepover: number; // % of the kit cutter, bolt-head pockets
   fxWasher: number; // 1 = bolt pockets take a washer under the head
   fxHold: number; // how the kit's sheet is held while it is cut: 0 = tape and CA, 1 = washers or screws at its edges
   fxStock: number; // 1 = the kit is laid out on a sheet the user already has (fxStockW x fxStockH)
@@ -180,6 +181,7 @@ export const DEFAULT_SETTINGS: MachineSettings = {
   fxFeed: 1000,
   fxPlunge: 300,
   fxStepdown: 2,
+  fxStepover: 45,
   fxWasher: 1,
   fxHold: 0,
   fxStock: 0,

@@ -20,6 +20,7 @@ export interface FixtureSettings {
   feed: number;
   plunge: number;
   stepdown: number;
+  stepover?: number; // % of the cutter, for the flat bolt-head pockets (45 when unset)
   washer: boolean; // pocket wide and deep enough for a washer under the head
   border: number; // clear margin around the kit's sheet for whatever holds it down (washers, screws)
   corners: number; // corner stops in the kit
@@ -382,7 +383,7 @@ function preparePart(id: PartId, s: FixtureSettings): Prepared {
   const cbLevels: number[][][] = [];
   if (cbd > 0) {
     const fc = fieldOf(def, def.counterbore, res, m);
-    for (let l = R; ; l += s.tool * 0.45) {
+    for (let l = R; ; l += s.tool * Math.min(0.9, Math.max(0.1, (s.stepover ?? 45) / 100))) {
       const paths = iso(fc, -1, l, false, 0.01);
       if (!paths.length) break;
       cbLevels.push(paths);

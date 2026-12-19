@@ -495,12 +495,27 @@ function renderFoot() {
     ${STEPS[i + 1] ? `<button class="btn primary" data-act="next" ${blocker ? "disabled" : ""}>Next: ${STEPS[i + 1].title} →</button>` : ""}`;
 }
 
+let panelStep = "";
 function renderPanel() {
-  const step = STEPS[stepIndex()];
-  $(".panel")!.innerHTML = step.render();
+  const step = STEPS[stepIndex()], panel = $(".panel")!;
+  const same = panelStep === step.id;
+  // which <details> are open, by summary text (and how many came before with the same text)
+  const keyOf = (els: HTMLDetailsElement[]) => { const seen = new Map<string, number>(); return els.map((d) => { const t = d.querySelector("summary")?.textContent ?? ""; const n = seen.get(t) ?? 0; seen.set(t, n + 1); return t + "#" + n; }); };
+  const before = [...panel.querySelectorAll<HTMLDetailsElement>("details")], open = new Map(keyOf(before).map((k, i) => [k, before[i].open]));
+  const scroll = panel.scrollTop, winScroll = window.scrollY, focusId = (document.activeElement as HTMLElement | null)?.id;
+  panel.innerHTML = step.render();
+  if (same) {
+    const after = [...panel.querySelectorAll<HTMLDetailsElement>("details")];
+    keyOf(after).forEach((k, i) => { const o = open.get(k); if (o !== undefined) after[i].open = o; });
+  }
   applyCollapsed();
   bindPanel();
   refreshLive();
+  if (same) {
+    panel.scrollTop = scroll; window.scrollTo(window.scrollX, winScroll);
+    if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+  }
+  panelStep = step.id;
 }
 
 // Panel sections fold away by their heading; the choice is kept on this computer (the kit is cut once).
@@ -1101,7 +1116,7 @@ function renderRounds(): string {
 
 function fxSettings(): FixtureSettings {
   const s = P.settings;
-  return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown, washer: !!s.fxWasher, border: s.fxHold ? 25 : 0,
+  return { thick: s.fxThick, pitch: s.fxPitch, bolt: s.fxBolt, tool: s.fxTool, feed: s.fxFeed, plunge: s.fxPlunge, stepdown: s.fxStepdown, stepover: s.fxStepover, washer: !!s.fxWasher, border: s.fxHold ? 25 : 0,
     corners: s.fxCorners, cornerLen: s.fxCornerLen, sides: s.fxSide, sideLen: s.fxSideLen, cams: s.fxCams, camDia: s.fxCamDia, camHandle: s.fxCamHandle, levers: s.fxLevers, leverLen: s.fxLeverLen };
 }
 
@@ -1397,6 +1412,7 @@ function renderFixing(): string {
         ${numField("fxFeed", "Feed", "", 50, 10000, 50, "mm/min")}
         ${numField("fxPlunge", "Plunge", "", 20, 5000, 10, "mm/min")}
         ${numField("fxStepdown", "Depth per lap", "Holes and outlines are cut as a continuous ramp, this much deeper each lap.", 0.2, 10, 0.1)}
+        ${numField("fxStepover", "Stepover", "Only the flat pockets for the bolt heads are cleared side to side; holes and outlines are one cutter wide, so they have none.", 10, 90, 5, "%")}
       </details>
       <dl class="readout" data-live="fxinfo"></dl>
       ${(() => { const hb = holdFor(P.base.thickness); return hb.inSet ? "" : `<p class="hint"><button class="btn small" data-fxthin="${hb.corner}">+ Add a ${fmt(hb.corner)} mm corner stop</button> lower than the ${fmt(P.base.thickness)} mm ${esc(P.base.name)}, so it stays out of the cutter's way.</p>`; })()}
@@ -2014,7 +2030,8 @@ function refreshLive() {
   if (P.step === "fixing") {
     const fl = fixingLive();
     set("fxkit", fl.kit); set("fxinfo", fl.info);
-    if (!$("[data-fxset][data-busy]")) set("fxsheet", fl.sheet); // never swap out a button that is generating set("fxsteps", fl.steps); set("fxwarns", fl.warns);
+    if (!$("[data-fxset][data-busy]")) set("fxsheet", fl.sheet); // never swap out a button that is generating
+    set("fxsteps", fl.steps); set("fxwarns", fl.warns);
   }
 
   if (work) {
@@ -2948,7 +2965,7 @@ function bindPanel() {
   panel.onchange = (e) => {
     const t = e.target as HTMLInputElement;
     // kit numbers: redraw the panel once the value is committed (size buttons)
-    if (t.dataset.set?.startsWith("fx") && P.step === "fixing") { const id = t.id; renderPanel(); $<HTMLInputElement>(`#${id}`)?.focus(); return; }
+    if (t.dataset.set?.startsWith("fx") && P.step === "fixing") { clearTimeout(liveTimer); renderPanel(); return; }
     if (t.dataset.tone !== undefined) {
       const tone = imgTones[Number(t.dataset.tone)];
       if (tone) {
@@ -3134,6 +3151,7 @@ function chipReadout(): string {
   return row("V-bit", s.vFeed, s.vFlutes) + (s.millOn ? row("End mill", s.millFeed, s.millFlutes) : "") + row("Surfacing bit", s.surfFeed, s.surfFlutes);
 }
 
+let liveTimer = 0;
 function setSetting(key: NumericSetting, v: number) {
   const limits: Record<NumericSetting, [number, number]> = {
     widthMm: [20, 2000], heightMm: [20, 2000], marginMm: [0, 200], imgX: [-5000, 5000], imgY: [-5000, 5000], imgWidthMm: [5, 5000], vAngle: [10, 150], pocketDepth: [0.2, 10], glueGap: [0, 3],
@@ -3142,7 +3160,7 @@ function setSetting(key: NumericSetting, v: number) {
     millFeed: [50, 10000], millPlunge: [20, 5000], millStepdown: [0.1, 10], millStepover: [10, 90], surfDia: [3, 80],
     surfFeed: [50, 10000], surfStepdown: [0.05, 5], surfStepover: [10, 90], safeZ: [1, 100],
     imgRot: [-180, 180], surfZero: [0, 1], bigStock: [0, 1], stockW: [20, 5000], stockH: [20, 5000], pieceX: [0, 2000], pieceY: [0, 2000], cutShape: [0, 2], cutRadius: [0, 500], cutBand: [1, 50], toolChange: [0, 2], toolLen: [0, 2], tMill: [0, 999], tV: [0, 999], tSurf: [0, 999], tKit: [0, 999], plugCut: [0, 1], plugBand: [1, 10], vDia: [1, 50], vTip: [0, 5], vFlutes: [1, 6], vShank: [1, 20], millFlutes: [1, 6], millLen: [1, 80], millShank: [1, 20], surfFlutes: [1, 8], surfShank: [1, 20], feedPreset: [-1, 2],
-    fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10],
+    fxThick: [3, 40], fxPitch: [20, 200], fxBolt: [5, 8], fxTool: [1, 12], fxFeed: [50, 10000], fxPlunge: [20, 5000], fxStepdown: [0.2, 10], fxStepover: [10, 90],
     fxSide: [0, 6], toneCount: [2, 14], surfComp: [0, 1], fxHold: [0, 1], fxStock: [0, 1], fxStockW: [50, 5000], fxStockH: [50, 5000], fxHoleOff: [5, 500], fxWasher: [0, 1], zeroMode: [0, 1], zeroX: [-5000, 5000], zeroY: [-5000, 5000], fxCorners: [0, 4], fxCornerLen: [40, 400], machineX: [50, 5000], machineY: [50, 5000], fxSideLen: [50, 600], fxCams: [0, 8], fxCamDia: [40, 160], fxCamHandle: [30, 200], fxLevers: [0, 8], fxLeverLen: [80, 400],
   };
   const [lo, hi] = limits[key];
@@ -3152,7 +3170,10 @@ function setSetting(key: NumericSetting, v: number) {
   if (key === "widthMm" || key === "heightMm" || key === "marginMm") { sizeChanged(false); return; }
   if (key === "imgRot") { syncRot(); sizeChanged(false); return; }
   else touch(!key.startsWith("fx") && !key.startsWith("machine") && !key.startsWith("zero") && key !== "cureHours" && key !== "safeZ" && !NO_REPROCESS.has(key));
-  refreshLive();
+  // the kit's drawings and layout are slow to redo: wait until typing pauses
+  clearTimeout(liveTimer);
+  if (key.startsWith("fx") && P.step === "fixing") liveTimer = window.setTimeout(refreshLive, 400);
+  else refreshLive();
 }
 
 // Image anywhere: drop or paste.
